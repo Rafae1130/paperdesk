@@ -62,6 +62,53 @@ void main() {
         expect(contrast(look.onAccent, look.accent), greaterThanOrEqualTo(4.5));
       });
 
+      test('in the chat of the $name theme', () {
+        final c = look.chatLook, light = c.glow?.colors.first;
+        // Nine tenths of it cover the paper, which is black or white there at worst.
+        final behind = [const Color(0xFF000000), const Color(0xFFFFFFFF)];
+        for (final ground in [
+          for (final own in [
+            look.chat.top,
+            look.chat.bottom,
+            if (light != null) Color.alphaBlend(light, look.chat.top),
+          ])
+            for (final b in behind) Color.lerp(b, own, 0.9)!,
+        ]) {
+          for (final ink in [c.ink, c.soft, c.link, c.error]) {
+            expect(contrast(ink, ground), greaterThanOrEqualTo(4.5), reason: '$ink on $ground');
+          }
+          expect(contrast(c.onChip, Color.alphaBlend(c.chip, ground)), greaterThanOrEqualTo(4.5), reason: 'c.onChip');
+          expect(
+            contrast(c.onQuote, Color.alphaBlend(c.quote, ground)),
+            greaterThanOrEqualTo(4.5),
+            reason: 'c.onQuote',
+          );
+          expect(contrast(c.soft, Color.alphaBlend(c.field, ground)), greaterThanOrEqualTo(4.5), reason: 'c.soft');
+        }
+        expect(contrast(c.onQuestion, c.question), greaterThanOrEqualTo(4.5), reason: 'c.onQuestion');
+        expect(contrast(c.questionSoft, c.question), greaterThanOrEqualTo(4.5), reason: 'c.questionSoft');
+        expect(contrast(c.onChosen, c.chosen), greaterThanOrEqualTo(4.5), reason: 'c.onChosen');
+        final theme = look.chatTheme.colorScheme;
+        for (final (ink, ground) in [
+          (theme.onSurface, theme.surface),
+          (theme.onSurfaceVariant, theme.surfaceContainerHigh),
+          (theme.onSurfaceVariant, theme.surfaceContainerLowest),
+          (theme.primary, theme.surface),
+          (theme.onPrimary, theme.primary),
+          (theme.onPrimaryContainer, theme.primaryContainer),
+          (theme.onSecondaryContainer, theme.secondaryContainer),
+          (theme.onTertiaryContainer, theme.tertiaryContainer),
+          (theme.error, theme.surface),
+          (theme.onErrorContainer, theme.errorContainer),
+          (theme.onSurfaceVariant, theme.primaryContainer), // the chosen chat of the list
+        ]) {
+          expect(contrast(ink, ground), greaterThanOrEqualTo(4.5), reason: '$ink on $ground');
+        }
+        for (final ground in [c.accentTop, c.accent]) {
+          expect(contrast(c.onAccent, ground), greaterThanOrEqualTo(4.5));
+        }
+      });
+
       test('with the colours of the $name theme', () {
         final c = look.theme.colorScheme;
         for (final (ink, ground) in [
@@ -76,41 +123,6 @@ void main() {
         }
       });
     }
-
-    test('in the chat', () {
-      const c = GlassLook.chatLook;
-      // Its warm corner is the lightest place.
-      for (final ground in [GlassLook.light.chat.top, GlassLook.light.chat.bottom, c.glow.colors.first]) {
-        for (final ink in [c.ink, c.soft, c.link, c.error]) {
-          expect(contrast(ink, ground), greaterThanOrEqualTo(4.5), reason: '$ink on $ground');
-        }
-        expect(contrast(c.onChip, Color.alphaBlend(c.chip, ground)), greaterThanOrEqualTo(4.5));
-        expect(contrast(c.onQuote, Color.alphaBlend(c.quote, ground)), greaterThanOrEqualTo(4.5));
-        expect(contrast(c.soft, Color.alphaBlend(c.field, ground)), greaterThanOrEqualTo(4.5));
-      }
-      expect(contrast(c.onQuestion, c.question), greaterThanOrEqualTo(4.5));
-      expect(contrast(c.questionSoft, c.question), greaterThanOrEqualTo(4.5));
-      expect(contrast(c.onChosen, c.chosen), greaterThanOrEqualTo(4.5));
-      final theme = GlassLook.chatTheme.colorScheme;
-      for (final (ink, ground) in [
-        (theme.onSurface, theme.surface),
-        (theme.onSurfaceVariant, theme.surfaceContainerHigh),
-        (theme.onSurfaceVariant, theme.surfaceContainerLowest),
-        (theme.primary, theme.surface),
-        (theme.onPrimary, theme.primary),
-        (theme.onPrimaryContainer, theme.primaryContainer),
-        (theme.onSecondaryContainer, theme.secondaryContainer),
-        (theme.onTertiaryContainer, theme.tertiaryContainer),
-        (theme.error, theme.surface),
-        (theme.onErrorContainer, theme.errorContainer),
-        (theme.onSurfaceVariant, theme.primaryContainer), // the chosen chat of the list
-      ]) {
-        expect(contrast(ink, ground), greaterThanOrEqualTo(4.5), reason: '$ink on $ground');
-      }
-      for (final ground in [c.accentTop, c.accent]) {
-        expect(contrast(c.onAccent, ground), greaterThanOrEqualTo(4.5));
-      }
-    });
   });
 
   test('a spring that is turned round half-way keeps its place and speed', () {
@@ -375,6 +387,159 @@ void main() {
     await t.timedDrag(find.text('chat'), const Offset(60, 0), const Duration(seconds: 1));
     await t.pumpAndSettle();
     expect((left(t), told.length), (800 - 366 + 14, 1), reason: 'pulled a little and let go: it comes back');
+  });
+
+  group('a panel that can be moved', () {
+    Widget window({
+      required ValueNotifier<Offset?> spot,
+      bool floats = true,
+      bool moves = true,
+      List<bool>? told,
+      VoidCallback? tapped,
+    }) => app(
+      ValueListenableBuilder(
+        valueListenable: spot,
+        builder: (context, at, _) => SidePanel(
+          open: true,
+          floats: floats,
+          onOpen: (o) => told?.add(o),
+          spot: at,
+          onSpot: moves ? (to) => spot.value = to : null,
+          panel: Column(
+            children: [
+              SizedBox(
+                height: 56,
+                child: Row(
+                  children: [
+                    const Expanded(child: Text('head')),
+                    IconButton(onPressed: tapped ?? () {}, icon: const Icon(Icons.close)),
+                  ],
+                ),
+              ),
+              const Expanded(child: Center(child: Text('chat'))),
+            ],
+          ),
+          page: const SizedBox.expand(key: ValueKey('page')),
+        ),
+      ),
+    );
+    Rect glass(WidgetTester t) => t.getRect(find.byType(Glass));
+    Future<void> drag(WidgetTester t, String what, Offset by) async {
+      await t.timedDrag(find.text(what), by, const Duration(milliseconds: 400), warnIfMissed: false);
+      await t.pumpAndSettle();
+    }
+
+    testWidgets('goes where its upper end is dragged, stays on the screen, and comes back into its corner', (t) async {
+      final spot = ValueNotifier<Offset?>(null), told = <bool>[];
+      await t.pumpWidget(window(spot: spot, told: told));
+      final corner = glass(t);
+      expect(corner, const Rect.fromLTRB(800 - 366 + 14, 6, 800 - 12, 600 - 14));
+
+      await drag(t, 'head', const Offset(-250, 60));
+      final moved = glass(t);
+      expect(moved.left, closeTo(corner.left - 250, 20), reason: 'the first few pixels decide that it is a drag');
+      expect(moved.top, closeTo(corner.top + 60, 20));
+      expect((moved.width, moved.height < corner.height - 100), (corner.width, true), reason: 'a window of its own');
+      expect(page(t), 800);
+
+      await drag(t, 'head', const Offset(-900, 900));
+      expect((glass(t).left, glass(t).bottom), (14, 600 - 14), reason: 'no further than the edges');
+      expect(spot.value, const Offset(0, 1));
+
+      await drag(t, 'head', const Offset(900, -900));
+      expect((glass(t), spot.value), (corner, null));
+      expect(told, isEmpty, reason: 'it was never closed');
+    });
+
+    testWidgets('is where it was put before, also on a screen of another size', (t) async {
+      final spot = ValueNotifier<Offset?>(const Offset(0, 1));
+      await t.pumpWidget(window(spot: spot));
+      expect((glass(t).left, glass(t).bottom), (14, 600 - 14));
+      addTearDown(t.view.reset);
+      t.view
+        ..devicePixelRatio = 1
+        ..physicalSize = const Size(1000, 300);
+      await t.pumpAndSettle();
+      expect(glass(t), const Rect.fromLTRB(14, 6, 366 - 12, 300 - 14), reason: 'as high as there is room');
+    });
+
+    testWidgets('its buttons can still be pressed, its middle still throws it away', (t) async {
+      final told = <bool>[];
+      var taps = 0;
+      await t.pumpWidget(window(spot: ValueNotifier(const Offset(0.5, 0.5)), told: told, tapped: () => taps++));
+      await t.tap(find.byIcon(Icons.close));
+      expect(taps, 1);
+      await t.fling(find.text('chat'), const Offset(400, 0), 3000);
+      expect(told, [false]);
+    });
+
+    testWidgets('a page that made room for it gets it back', (t) async {
+      final spot = ValueNotifier<Offset?>(null);
+      await t.pumpWidget(window(spot: spot, floats: false));
+      expect(page(t), 800 - 366);
+      await drag(t, 'head', const Offset(-200, 0));
+      expect(page(t), 800);
+      await drag(t, 'head', const Offset(300, -50));
+      expect(page(t), 800 - 366);
+    });
+
+    testWidgets('caught by its upper end while it goes away, it is open again', (t) async {
+      final told = <bool>[];
+      var open = true;
+      late StateSetter set;
+      await t.pumpWidget(
+        app(
+          StatefulBuilder(
+            builder: (context, s) {
+              set = s;
+              return SidePanel(
+                open: open,
+                onOpen: (o) => s(() {
+                  told.add(o);
+                  open = o;
+                }),
+                onSpot: (_) {},
+                panel: const Align(
+                  alignment: Alignment.topCenter,
+                  child: SizedBox(height: 56, child: Text('head')),
+                ),
+                page: const SizedBox.expand(key: ValueKey('page')),
+              );
+            },
+          ),
+        ),
+      );
+      set(() => open = false);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 60));
+      await drag(t, 'head', const Offset(-120, 40));
+      expect(told, [true]);
+      expect(find.text('head'), findsOneWidget);
+    });
+
+    testWidgets('the list of marks comes in its place while it is held: the list is at the edge', (t) async {
+      final spot = ValueNotifier<Offset?>(null);
+      await t.pumpWidget(window(spot: spot));
+      final there = glass(t), finger = await t.startGesture(t.getCenter(find.text('head')));
+      await finger.moveBy(const Offset(-150, 50));
+      await finger.moveBy(const Offset(-50, 20));
+      await t.pump();
+      expect(glass(t).left, lessThan(there.left - 100));
+      await t.pumpWidget(window(spot: ValueNotifier(null), moves: false));
+      await finger.moveBy(const Offset(-50, 20));
+      await finger.up();
+      await t.pumpAndSettle();
+      expect((glass(t), spot.value), (there, null));
+    });
+
+    testWidgets('only if it is meant to be', (t) async {
+      final told = <bool>[];
+      await t.pumpWidget(window(spot: ValueNotifier(null), moves: false, told: told));
+      final there = glass(t);
+      await drag(t, 'head', const Offset(-200, 100));
+      expect(glass(t), there);
+      expect(told, isEmpty);
+    });
   });
 
   testWidgets('a page that makes room does so in step with the panel', (t) async {

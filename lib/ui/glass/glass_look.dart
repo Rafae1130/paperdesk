@@ -59,30 +59,62 @@ class GlassSurface {
   );
 }
 
-/// The colours of the chat beside the paper. Its surface is [GlassLook.chat].
+/// The colours of the chat beside the paper, made from those of the theme. Its surface is [GlassLook.chat].
 class ChatLook {
-  const ChatLook();
-  final ink = const Color(0xFFF8F1EA), soft = const Color(0xFFCFC2B6);
+  ChatLook._(GlassLook l, Color sheet)
+    : ink = l.menu.ink,
+      soft = l.dark ? Color.lerp(l.menu.soft, _white, 0.5)! : l.menu.soft,
+      accentTop = Color.lerp(l.accent, _white, l.dark ? 1 : 0.14)!,
+      accent = l.accent,
+      onAccent = l.onAccent,
+      question = Color.alphaBlend(l.dark ? _white.withAlpha(0x1A) : l.accent.withAlpha(0x29), sheet),
+      // Further from the ground than elsewhere, as the paper shines through the chat a little.
+      link = Color.lerp(l.link, l.dark ? _white : l.ink, 0.35)!,
+      chip = l.link.withAlpha(l.dark ? 0x12 : 0x1F),
+      quote = l.dark ? _white.withAlpha(0x17) : l.accent.withAlpha(0x14),
+      stripe = l.dark ? l.link : l.accent,
+      field = l.dark ? l.field : _white.withAlpha(0xB0),
+      fieldEdge = l.menu.ink.withAlpha(l.dark ? 0x2E : 0x3D),
+      line = l.line,
+      well = l.well,
+      error = l.dark ? Color.lerp(l.danger, _white, 0.3)! : l.danger,
+      wrong = l.danger.withAlpha(0x21),
+      top = l.less ? sheet : Color.lerp(sheet, l.dark ? l.desk.first : l.desk.last, l.dark ? 0.6 : 0.2)!,
+      bottom = l.less ? sheet : Color.lerp(sheet, l.desk.first, l.dark ? 1 : 0.4)!,
+      _light = l.less
+          ? null
+          : l.dark
+          ? _white.withAlpha(0x0F)
+          : l.accent.withAlpha(0x1F);
+  factory ChatLook(GlassLook l) => ChatLook._(l, l.menu.solid.withAlpha(255));
+  static const _white = Color(0xFFFFFFFF);
+  final Color? _light;
+  final Color ink, soft;
 
   /// Buttons: from the upper to the lower edge, and what is written on them.
-  final accentTop = const Color(0xFFFFC27A), accent = const Color(0xFFF59F45), onAccent = const Color(0xFF2A1605);
-  final question = const Color(0xFF5D3B1F),
-      onQuestion = const Color(0xFFFFF4E8),
-      questionSoft = const Color(0xFFF1D8BF);
+  final Color accentTop, accent, onAccent;
+  final Color question;
+  Color get onQuestion => ink;
+  Color get questionSoft => soft;
 
   /// A page number in an answer, and what can be tapped there.
-  final chip = const Color(0x2EFFB55C), onChip = const Color(0xFFFFCF96), link = const Color(0xFFFFC583);
+  final Color chip, link;
+  Color get onChip => link;
 
   /// The passage that is asked about, with its stripe.
-  final quote = const Color(0x26FFB55C), onQuote = const Color(0xFFFFE6C8), stripe = const Color(0xFFFFB55C);
-  final field = const Color(0x5C000000), fieldEdge = const Color(0x2EFFE2C4), line = const Color(0x2BFFE2C4);
+  final Color quote, stripe;
+  Color get onQuote => ink;
+  final Color field, fieldEdge, line;
 
   /// The choice between two: its ground, and the chosen one.
-  final well = const Color(0x52000000), chosen = const Color(0xFFF8F1EA), onChosen = const Color(0xFF221A15);
-  final error = const Color(0xFFFF9D8F);
+  final Color well;
+  Color get chosen => accent;
+  Color get onChosen => onAccent;
+  final Color error;
 
   /// A page number whose words are not in the paper.
-  final wrong = const Color(0x40FF7A66), onWrong = const Color(0xFFFFC3B8);
+  final Color wrong;
+  Color get onWrong => error;
 
   BorderRadius get questionShape => const BorderRadius.only(
     topLeft: Radius.circular(17),
@@ -91,22 +123,21 @@ class ChatLook {
     bottomRight: Radius.circular(5),
   );
 
-  /// The brown of its surface, with the warm light in the upper right corner.
-  Gradient get ground => const LinearGradient(
-    begin: Alignment.topCenter,
-    end: Alignment.bottomCenter,
-    colors: [Color(0xFF241B17), Color(0xFF17120F)],
-  );
-  Gradient get glow => const RadialGradient(
-    center: Alignment(0.84, -0.96),
-    radius: 1,
-    colors: [Color(0xFF4A2C17), Color(0x004A2C17)],
-    stops: [0, 0.75],
-  );
+  /// Its surface, with a soft light in the upper right corner.
+  final Color top, bottom;
+  Gradient get ground => LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [top, bottom]);
+  Gradient? get glow => switch (_light) {
+    final c? => RadialGradient(
+      center: const Alignment(0.84, -0.96),
+      radius: 1,
+      colors: [c, c.withAlpha(0)],
+      stops: const [0, 0.75],
+    ),
+    null => null,
+  };
 }
 
-/// All that decides how the app looks. [light], clear glass over a light ground with the chat in dark brown, is what the user chose from
-/// drawings; the others are for the themes in `themes.dart`. Only the user changes it: a device that is set to dark does not.
+/// All that decides how the app looks. [light], clear glass over a light ground, is what the user chose from drawings; the others are for the themes in `themes.dart`. Only the user changes it: a device that is set to dark does not.
 class GlassLook extends ThemeExtension<GlassLook> {
   const GlassLook._({
     required this.bar,
@@ -140,8 +171,22 @@ class GlassLook extends ThemeExtension<GlassLook> {
 
   /// For bars over the page, for menus, for panels at the side, and for the papers of the library.
   final GlassSurface bar, menu, side, card;
-  GlassSurface get chat => _chat;
-  static const chatLook = ChatLook();
+
+  /// The chat has the colours of the theme, as the user wants it. Until January 2027 it was brown in all of them.
+  ChatLook get chatLook => _chatLooks[this] ??= ChatLook(this);
+  static final _chatLooks = Expando<ChatLook>();
+  GlassSurface get chat => GlassSurface(
+    top: chatLook.top,
+    bottom: chatLook.bottom,
+    solid: Color.lerp(chatLook.top, chatLook.bottom, 0.5)!,
+    ink: chatLook.ink,
+    soft: chatLook.soft,
+    radius: menu.radius,
+    shine: menu.shine,
+    side: menu.side,
+    outline: menu.outline,
+    shadows: menu.shadows,
+  );
 
   /// On the ground.
   final Color ink, soft;
@@ -386,19 +431,6 @@ class GlassLook extends ThemeExtension<GlassLook> {
     );
   }
 
-  static const _chat = GlassSurface(
-    top: Color(0xFF241B17),
-    bottom: Color(0xFF17120F),
-    solid: Color(0xFF1E1713),
-    ink: Color(0xFFF8F1EA),
-    soft: Color(0xFFCFC2B6),
-    radius: 26,
-    shine: Color(0x80FFDEBA),
-    side: Color(0x33FFD6AA),
-    outline: Color(0x00000000),
-    shadows: [BoxShadow(color: Color(0x57140C08), blurRadius: 36, offset: Offset(0, 14))],
-  );
-
   /// The same look for everything that Flutter's own widgets draw.
   ThemeData get theme {
     final solid = menu.solid.withAlpha(255);
@@ -485,14 +517,15 @@ class GlassLook extends ThemeExtension<GlassLook> {
 
   /// For all that is in the chat, its menus and questions too, so that its own widgets need not know these colours. The question is a
   /// `primaryContainer`, a page number in an answer a `secondaryContainer`, the passage that is asked about a `tertiaryContainer`.
-  static final ThemeData chatTheme = () {
-    const c = chatLook;
-    final ground = _chat.solid;
+  ThemeData get chatTheme => _chatThemes[this] ??= _chatTheme();
+  static final _chatThemes = Expando<ThemeData>();
+  ThemeData _chatTheme() {
+    final c = chatLook, ground = chat.solid;
     Color on(Color tint) => Color.alphaBlend(tint, ground);
-    final raised = on(const Color(0x1AFFE2C4));
+    final raised = dark ? Color.alphaBlend(const Color(0x14FFFFFF), ground) : menu.solid.withAlpha(255);
     final usual = _theme(
-      light,
-      ColorScheme.fromSeed(seedColor: c.accent, brightness: Brightness.dark).copyWith(
+      this,
+      ColorScheme.fromSeed(seedColor: accent, brightness: dark ? Brightness.dark : Brightness.light).copyWith(
         primary: c.stripe,
         onPrimary: c.onAccent,
         primaryContainer: c.question,
@@ -508,7 +541,7 @@ class GlassLook extends ThemeExtension<GlassLook> {
         surfaceContainerLow: raised,
         surfaceContainer: raised,
         surfaceContainerHigh: raised,
-        surfaceContainerHighest: on(const Color(0x2EFFE2C4)),
+        surfaceContainerHighest: on(line),
         outline: c.soft,
         outlineVariant: on(c.line),
         error: c.error,
@@ -527,12 +560,12 @@ class GlassLook extends ThemeExtension<GlassLook> {
       textTheme: usual.textTheme.apply(bodyColor: c.ink, displayColor: c.ink),
       iconTheme: IconThemeData(color: c.ink),
       textSelectionTheme: TextSelectionThemeData(
-        cursorColor: c.accentTop,
+        cursorColor: c.stripe,
         selectionColor: c.stripe.withAlpha(90),
-        selectionHandleColor: c.accent,
+        selectionHandleColor: c.stripe,
       ),
     );
-  }();
+  }
 
   @override
   GlassLook copyWith() => this;

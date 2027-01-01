@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show Offset;
 
 import 'package:flutter/foundation.dart';
 
@@ -64,9 +65,11 @@ class AiChats extends ChangeNotifier {
 
   static const _last = 'chat_ai',
       _model = 'chat_model:',
+      _strength = 'chat_strength:',
       _open = 'chat_open:',
       _draft = 'chat_draft:',
-      _panel = 'chat_panel';
+      _panel = 'chat_panel',
+      _spot = 'chat_spot';
 
   /// The AI for a new chat: the one chosen last, if it can be used here.
   Ai get usual {
@@ -74,11 +77,33 @@ class AiChats extends ChangeNotifier {
     return last.missing == null ? last : ais.firstWhere((a) => a.missing == null, orElse: () => ais.first);
   }
 
-  String? modelOf(Ai a) => store.kv(_model + a.id);
+  /// The model that was chosen last, if it is still offered; null for the one that is preset.
+  String? modelOf(Ai a) {
+    final id = store.kv(_model + a.id), all = a.models;
+    return all.isEmpty || all.any((m) => m.id == id) ? id : null;
+  }
+
+  /// The model that answers the next question, as far as the list is known.
+  AiModel? modelNow(Ai a) {
+    final id = modelOf(a);
+    return a.models.where((m) => id == null || m.id == id).firstOrNull;
+  }
+
+  /// The strength that was chosen last, if the model of now has it; otherwise the model's usual one.
+  String? strengthOf(Ai a) {
+    final m = modelNow(a), s = store.kv(_strength + a.id);
+    return m != null && m.strengths.contains(s) ? s : m?.usual;
+  }
 
   void remember(Ai a, String? model) {
     store.setKv(_last, a.id);
     if (model != null) store.setKv(_model + a.id, model);
+    notifyListeners();
+  }
+
+  /// Null for what the maker of the AI presets.
+  void setStrength(Ai a, String? strength) {
+    strength == null ? store.dropKv(_strength + a.id) : store.setKv(_strength + a.id, strength);
     notifyListeners();
   }
 
@@ -91,6 +116,17 @@ class AiChats extends ChangeNotifier {
   String? draft(String doc) => store.kv(_draft + doc);
   void setDraft(String doc, String? text) =>
       text == null ? store.dropKv(_draft + doc) : store.setKv(_draft + doc, text);
+
+  /// Where the chat was put on the screen, as [SidePanel.spot] has it; null at the right edge.
+  Offset? get spot {
+    final at = (store.kv(_spot) ?? '').split(' ').map(double.tryParse).nonNulls.toList();
+    return at.length == 2 ? Offset(at[0].clamp(0, 1).toDouble(), at[1].clamp(0, 1).toDouble()) : null;
+  }
+
+  set spot(Offset? to) {
+    to == null ? store.dropKv(_spot) : store.setKv(_spot, '${to.dx} ${to.dy}');
+    notifyListeners();
+  }
 
   bool get panelOpen => store.kv(_panel) == '1';
   set panelOpen(bool on) => store.setKv(_panel, on ? '1' : '0');
@@ -133,8 +169,9 @@ class AiChats extends ChangeNotifier {
   /// Another attempt at an answer.
   Future<void> answer(OpenPaper paper, Question q, {required Ai by}) async {
     if (coming.containsKey(q.chat)) return;
-    final doc = paper.doc, model = modelOf(by);
-    final c = coming[q.chat] = Coming(doc, book.begin(doc, q, by: by.id, model: model ?? by.models.firstOrNull?.id));
+    // Settled now, as the list of models may change until the question goes out.
+    final doc = paper.doc, model = modelOf(by) ?? modelNow(by)?.id, strength = strengthOf(by);
+    final c = coming[q.chat] = Coming(doc, book.begin(doc, q, by: by.id, model: model, strength: strength));
     notifyListeners();
     try {
       if (by.missing case final why?) throw AiProblem(Trouble.missing, why);
@@ -144,6 +181,7 @@ class AiChats extends ChangeNotifier {
               q,
               c.answer,
               model,
+              strength,
               _before(doc, q),
               stopped: () => c._over,
               plan: (talk) => _plan(by, talk, c),
@@ -152,7 +190,7 @@ class AiChats extends ChangeNotifier {
                 notifyListeners();
               },
             )
-          : await _talk(paper, q, c, model);
+          : await _talk(paper, q, c, model, strength);
       if (c._over) return;
       c.doing = 'Waiting for ${by.name} …';
       notifyListeners();
@@ -208,7 +246,7 @@ class AiChats extends ChangeNotifier {
       if (t.question?.id != q.id && t.at < q.at) t,
   ];
 
-  Future<Talk> _talk(OpenPaper paper, Question q, Coming c, String? model) async {
+  Future<Talk> _talk(OpenPaper paper, Question q, Coming c, String? model, String? strength) async {
     String? text;
     final near = [for (final p in q.parts) p.page];
     if (q.paper) {
@@ -258,6 +296,7 @@ class AiChats extends ChangeNotifier {
       before: talkBefore(turns, pictures: pictures),
       question: Said(q.id, byReader: true, text: questionText(q), pictures: pictures[q.id] ?? const []),
       model: model,
+      strength: strength,
       check: () => _check(paper),
     );
   }

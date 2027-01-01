@@ -37,7 +37,16 @@ void main() {
   }
 
   List<Map<String, Object?>> lines() => [for (final l in log.readAsLinesSync()) (jsonDecode(l) as Map).cast()];
-  Talk talk(String question, String answer, {List<Said> before = const [], void Function()? check}) => Talk(
+  Talk talk(
+    String question,
+    String answer, {
+    List<Said> before = const [],
+    void Function()? check,
+    String? model,
+    String? strength,
+  }) => Talk(
+    model: model,
+    strength: strength,
     chat: 'c',
     answer: answer,
     instructions: 'Be brief.',
@@ -78,6 +87,22 @@ void main() {
     l = lines();
     expect([for (final x in l.skip(3)) x.keys.first], ['started', 'texts']);
     expect((l.last['texts']! as List)[1], allOf(contains('text of q1'), contains('text of a3')));
+  });
+
+  test('starts with the model and the strength, and anew when one of them changes', () async {
+    final c = claude('ok');
+    await c.answer(talk('q1', 'a1')).join();
+    await c.answer(talk('q2', 'a2', before: [said('q1', true), said('a1', false)], strength: 'max')).join();
+    final before = [
+      for (final i in ['q1', 'a1', 'q2', 'a2']) said(i, i[0] == 'q'),
+    ];
+    await c.answer(talk('q3', 'a3', before: before, strength: 'max', model: 'opus')).join();
+    final started = [
+      for (final l in lines())
+        if (l['started'] case final List a) (a[a.indexOf('--model') + 1], a[a.indexOf('--effort') + 1]),
+    ];
+    expect(started, [('sonnet', 'low'), ('sonnet', 'max'), ('opus', 'max')]);
+    expect((lines().last['texts']! as List)[1], contains('text of a2'), reason: 'the new one is told everything');
   });
 
   test('stopping ends the program', () async {

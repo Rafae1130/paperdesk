@@ -57,7 +57,9 @@ void main() {
 
   /// The user's browser, which agrees and is sent back to the app.
   Future<void> signIn() => access.signIn((page) async => http.get(page).ignore());
-  Talk talk([String text = 'The reader asks: Why?']) => Talk(
+  Talk talk([String text = 'The reader asks: Why?', String? model, String? strength]) => Talk(
+    model: model,
+    strength: strength,
     chat: 'c',
     answer: 'a',
     instructions: 'Be brief.',
@@ -89,6 +91,35 @@ void main() {
       expect(words.join(), allOf(contains('answer 2 of the chat'), contains('[[p1|word')));
       final asked = ((await debug())['questions']! as List).last as Map;
       expect(jsonEncode(asked), isNot(contains('previous_response_id')));
+    });
+
+    test('offers the strengths that OpenAI lists for a model, and sends one only if it was chosen', () async {
+      await signIn();
+      final all = await gpt.look();
+      expect(all.first.strengths, ['low', 'medium', 'high', 'xhigh', 'max'], reason: 'without "ultra"');
+      expect(all.last.strengths, ['low', 'medium']);
+      expect(gpt.outdated, false);
+      Future<Object?> sent(Talk t) async {
+        await gpt.answer(t).drain<void>();
+        return (((await debug())['questions']! as List).last as Map)['strength'];
+      }
+
+      expect(await sent(talk()), null);
+      expect(await sent(talk('Why?', null, 'xhigh')), 'xhigh');
+      await expectLater(
+        gpt.answer(talk('Why?', 'gpt-6.2-mini', 'max')).drain<void>(),
+        throwsA(isA<AiProblem>().having((e) => e.message, 'says', contains('strength'))),
+      );
+    });
+
+    test('a list without strengths, from before or because OpenAI says nothing, offers those that all models have', () {
+      for (final (more, outdated) in [('', true), (',"strengths":null', false)]) {
+        store.setKv('gpt_models', '[{"id":"a","name":"A"$more}]');
+        expect(gpt.outdated, outdated);
+        expect(gpt.models.single.strengths, ['low', 'medium', 'high']);
+      }
+      store.setKv('gpt_models', '[{"id":"a","name":"A","strengths":[]}]');
+      expect(gpt.models.single.strengths, isEmpty);
     });
 
     test('renews the pass when it has run out, once for all questions; the new sign-in is saved', () async {

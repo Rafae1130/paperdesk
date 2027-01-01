@@ -17,7 +17,7 @@ PanelGlide panelGlide(TickerProvider vsync, VoidCallback onRest) => PageGlide(on
 ///
 /// The app draws the panel once, in its final place, on the canvas that lies above the pages. The browser moves that canvas: on its own,
 /// however busy the program is. A canvas is as large as the screen, and swipes below it would wait for the program; so as long as nothing
-/// else is drawn there, only the strip with the panel is left of it.
+/// else is drawn there, it is cut down to the panel.
 ///
 /// Below the panel lies an element, so that touches on the panel do not reach the pages. It has the shadow.
 class PageGlide implements PanelGlide {
@@ -27,7 +27,13 @@ class PageGlide implements PanelGlide {
   final _shield = web.HTMLDivElement()
     ..className = 'panel-shield'
     ..style.cssText = 'position: absolute; inset: 0; touch-action: none';
-  double _at = 0, _target = 0, _width = 0;
+
+  /// On a layer of its own that takes no touches: Chromium otherwise counts all that the shadow covers as part of the panel, and a
+  /// swipe that begins there waits until the app has answered whose it is.
+  final _shadow = web.HTMLDivElement()
+    ..style.cssText =
+        'position: absolute; inset: 0; border-radius: inherit; pointer-events: none; will-change: transform';
+  double _at = 0, _target = 0, _away = 0;
   SpringSimulation? _way;
   List<web.Animation> _running = const [];
   Timer? _end;
@@ -38,7 +44,7 @@ class PageGlide implements PanelGlide {
   @override
   double get at => _way?.x(_time) ?? _at;
 
-  String _shift(double at) => 'translateX(${((1 - at) * _width).toStringAsFixed(2)}px)';
+  String _shift(double at) => 'translateX(${((1 - at) * _away).toStringAsFixed(2)}px)';
 
   void _stop() {
     _at = at;
@@ -103,21 +109,21 @@ class PageGlide implements PanelGlide {
   @override
   Widget build(
     BuildContext context, {
-    required double width,
+    required Rect place,
+    required double away,
     required EdgeInsets margin,
     required GlassSurface surface,
     required Widget child,
   }) {
-    _width = width;
+    _away = away;
     _alone = ModalRoute.isCurrentOf(context) ?? true;
-    _cut(MediaQuery.sizeOf(context).width - width);
+    _cut();
     if (!_alone && moving) _jump(_target);
     if (!moving) _put(_at);
-    _shield.style
-      ..borderRadius = '${surface.radius}px'
-      ..boxShadow = [
-        for (final s in surface.shadows) '${s.offset.dx}px ${s.offset.dy}px ${s.blurRadius}px ${cssColour(s.color)}',
-      ].join(', ');
+    _shield.style.borderRadius = '${surface.radius}px';
+    _shadow.style.boxShadow = [
+      for (final s in surface.shadows) '${s.offset.dx}px ${s.offset.dy}px ${s.blurRadius}px ${cssColour(s.color)}',
+    ].join(', ');
     return Stack(
       children: [
         Positioned.fill(
@@ -126,7 +132,7 @@ class PageGlide implements PanelGlide {
             child: HtmlElementView.fromTagName(
               tagName: 'div',
               hitTestBehavior: PlatformViewHitTestBehavior.transparent,
-              onElementCreated: (e) => (e as web.HTMLElement).append(_shield),
+              onElementCreated: (e) => (e as web.HTMLElement).append(_shield..append(_shadow)),
             ),
           ),
         ),
@@ -148,7 +154,7 @@ class PageGlide implements PanelGlide {
   // The canvas above the pages
 
   static web.HTMLElement? get _pane => web.document.querySelector('flt-glass-pane') as web.HTMLElement?;
-  static const _above = 'flt-canvas-container ~ flt-canvas-container canvas', _attribute = 'data-panel';
+  static const _above = 'flt-canvas-container ~ flt-canvas-container', _attribute = 'data-panel';
   static bool _styled = false;
 
   List<web.Element> get _canvases {
@@ -170,7 +176,20 @@ class PageGlide implements PanelGlide {
     on ? _pane?.setAttribute(_attribute, '') : _pane?.removeAttribute(_attribute);
   }
 
-  void _cut(double left) {
+  /// While its place changes the app draws it anew each time, which needs the whole canvas.
+  bool _changing = false;
+  @override
+  void changing(bool on) {
+    if (_changing == on) return;
+    _changing = on;
+    if (on) {
+      _mark(false);
+    } else if (_owner == this && _alone) {
+      _change = Timer(const Duration(milliseconds: 400), () => _mark(true));
+    }
+  }
+
+  void _cut() {
     final pane = _pane;
     if (_alone) _owner = this;
     if (pane == null || _owner != this) return;
@@ -180,20 +199,28 @@ class PageGlide implements PanelGlide {
       pane.shadowRoot?.append(
         web.HTMLStyleElement()
           ..textContent =
-              ':host([$_attribute]) $_above { left: var(--panel-left) !important; width: var(--panel-width) !important; '
-              'object-fit: cover; object-position: 100% 0; transform: var(--panel-at) }',
+              ':host([$_attribute]) $_above { position: absolute; left: var(--panel-left); top: var(--panel-top); width: var(--panel-width); '
+              'height: var(--panel-height); overflow: hidden; transform: var(--panel-at) } '
+              ':host([$_attribute]) $_above canvas { left: calc(-1 * var(--panel-left)) !important; top: calc(-1 * var(--panel-top)) !important }',
       );
     }
-    pane.style
-      ..setProperty('--panel-left', '${left}px')
-      ..setProperty('--panel-width', '${_width}px');
-    if (!_alone) {
+    if (!_alone || _changing) {
       _mark(false);
     } else if (!_whole) {
       _mark(true);
     } else if (!(_change?.isActive ?? false)) {
       _change = Timer(const Duration(milliseconds: 400), () => _mark(true));
     }
+  }
+
+  /// Where the app has just drawn it, on the screen.
+  void _drawn(Rect at) {
+    if (_owner != this) return;
+    _pane?.style
+      ?..setProperty('--panel-left', '${at.left}px')
+      ..setProperty('--panel-top', '${at.top}px')
+      ..setProperty('--panel-width', '${at.width}px')
+      ..setProperty('--panel-height', '${at.height}px');
   }
 
   @override
@@ -229,8 +256,14 @@ class _RenderWhereSeen extends RenderProxyBox {
   final PageGlide glide;
 
   @override
+  void paint(PaintingContext context, Offset offset) {
+    super.paint(context, offset);
+    glide._drawn(localToGlobal(Offset.zero) & size);
+  }
+
+  @override
   bool hitTest(BoxHitTestResult result, {required Offset position}) => result.addWithPaintOffset(
-    offset: Offset((1 - glide.at) * size.width, 0),
+    offset: Offset((1 - glide.at) * glide._away, 0),
     position: position,
     hitTest: (result, at) => super.hitTest(result, position: at),
   );

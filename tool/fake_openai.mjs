@@ -123,19 +123,22 @@ const server = http.createServer(async (req, res) => {
   if (!passes.has((req.headers.authorization ?? '').replace('Bearer ', ''))) return json(401, { error: { code: 'subscription_sharing_invalid_user' } });
   if (path === '/v1/models' && req.method === 'GET') {
     log.models++;
-    return json(200, { models: [{ slug: 'gpt-6.2-mini', display_name: 'GPT-6.2 Mini', visibility: 'list' }, { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', visibility: 'list' }, { slug: 'hidden', display_name: 'Hidden', visibility: 'hide' }] });
+    const levels = (...all) => all.map((effort) => ({ effort, description: 'x' }));
+    return json(200, { models: [{ slug: 'gpt-6.2-mini', display_name: 'GPT-6.2 Mini', visibility: 'list', supported_reasoning_levels: levels('low', 'medium') }, { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', visibility: 'list', supported_reasoning_levels: levels('low', 'medium', 'high', 'xhigh', 'max', 'ultra') }, { slug: 'hidden', display_name: 'Hidden', visibility: 'hide' }] });
   }
   if (path !== '/v1/responses' || req.method !== 'POST') return json(404, {});
   const q = JSON.parse(body);
-  const allowed = ['model', 'instructions', 'input', 'store', 'stream'];
+  const allowed = ['model', 'instructions', 'input', 'reasoning', 'store', 'stream'];
   if (q.store !== false || q.stream !== true || !Array.isArray(q.input) || Object.keys(q).some((k) => !allowed.includes(k))) {
     log.problems.push(Object.keys(q));
     return json(400, { error: { code: 'subscription_sharing_unsupported_capability' } });
   }
   log.questions.push({
-    model: q.model, letters: body.length,
+    model: q.model, strength: q.reasoning?.effort ?? null, letters: body.length,
     input: q.input.map((m) => ({ role: m.role, text: (typeof m.content === 'string' ? m.content : m.content.map((c) => c.text ?? '').join('\n')), pictures: typeof m.content === 'string' ? [] : m.content.filter((c) => c.type === 'input_image').map((c) => c.image_url.length) })),
   });
+  // As OpenAI says it for a strength that a model does not have.
+  if (q.model === 'gpt-6.2-mini' && !['low', 'medium', undefined].includes(q.reasoning?.effort)) return json(400, { error: { code: 'unsupported_value', param: 'reasoning.effort', message: 'x' } });
   if (mode === 'limit') return json(429, { error: { code: 'subscription_sharing_usage_limit_exceeded', message: 'x' } });
   if (mode === 'down') return json(503, { detail: 'x' });
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });

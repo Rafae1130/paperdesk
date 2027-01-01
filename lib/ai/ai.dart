@@ -63,6 +63,7 @@ class Talk {
     required this.question,
     required this.check,
     this.model,
+    this.strength,
   });
 
   /// [answer] is the number that the answer will have.
@@ -72,13 +73,37 @@ class Talk {
   final String? paper;
   final List<Said> before;
   final Said question;
-  final String? model;
+
+  /// One of [Ai.models], and one of its strengths; null for what is preset.
+  final String? model, strength;
 
   /// Call right before something is sent. Throws if nothing may be sent any more.
   final void Function() check;
 }
 
-typedef AiModel = ({String id, String name});
+class AiModel {
+  const AiModel(this.id, this.name, {this.strengths = const [], this.usual});
+  final String id, name;
+
+  /// How long it can think about an answer, from the least to the most. Only those of [strengthNames].
+  final List<String> strengths;
+
+  /// The strength if none is chosen; null if that is left to the maker of the AI.
+  final String? usual;
+}
+
+/// The names that OpenAI and Claude Code both use, with ours. Others are not for questions: "ultra" hands work to further agents.
+const strengthNames = {'low': 'Low', 'medium': 'Medium', 'high': 'High', 'xhigh': 'Extra high', 'max': 'Max'};
+
+/// How long nothing may come from an AI before it counts as gone. It is silent while it thinks.
+Duration patience(String? strength) => Duration(
+  minutes: switch (strength) {
+    'medium' => 5,
+    'high' => 10,
+    'xhigh' || 'max' => 30,
+    _ => 3,
+  },
+);
 
 abstract class Ai {
   /// As it is kept in the chats.

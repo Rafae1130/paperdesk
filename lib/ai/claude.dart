@@ -47,12 +47,15 @@ class ClaudeCode implements Ai {
 
   @override
   bool get signedIn => missing == null; // only the program itself knows
+
+  /// Those that a Claude subscription pays for. Fable is charged by use in the smallest one, so it is not here.
   @override
   List<AiModel> get models => const [
-    (id: 'sonnet', name: 'Sonnet'),
-    (id: 'opus', name: 'Opus'),
-    (id: 'haiku', name: 'Haiku'),
+    AiModel('sonnet', 'Sonnet', strengths: _strengths, usual: _usual),
+    AiModel('opus', 'Opus', strengths: _strengths, usual: _usual),
+    AiModel('haiku', 'Haiku', strengths: _strengths, usual: _usual),
   ];
+  static const _strengths = ['low', 'medium', 'high', 'xhigh', 'max'], _usual = 'low';
 
   /// A normal installation first; then the one inside the extension for VS Code, the newest.
   static String? find(Map<String, String> env) {
@@ -103,7 +106,7 @@ class ClaudeCode implements Ai {
   /// How much of the allowance is used, from 0 to 1, as the program said last.
   double? used;
 
-  Future<_Run> _start(Talk t, String model) async {
+  Future<_Run> _start(Talk t, String model, String strength) async {
     final p = _program;
     if (p == null) throw AiProblem(Trouble.missing, missing!);
     await Directory(folder).create(recursive: true);
@@ -112,7 +115,16 @@ class ClaudeCode implements Ai {
         p.first,
         [
           ...p.skip(1),
-          '-p', '--model', model, '--effort', 'low', '--tools', '', '--strict-mcp-config', '--setting-sources', '', //
+          '-p',
+          '--model',
+          model,
+          '--effort',
+          strength,
+          '--tools',
+          '',
+          '--strict-mcp-config',
+          '--setting-sources',
+          '', //
           '--disable-slash-commands', '--no-session-persistence', '--system-prompt', t.instructions, //
           '--input-format', 'stream-json', '--output-format', 'stream-json', '--include-partial-messages', '--verbose',
         ],
@@ -121,7 +133,7 @@ class ClaudeCode implements Ai {
         includeParentEnvironment: false,
       );
       endWithApp(process.pid);
-      return _Run(process, t.chat, model);
+      return _Run(process, t.chat, model, strength);
     } on ProcessException {
       _found = null;
       throw const AiProblem(
@@ -143,13 +155,13 @@ class ClaudeCode implements Ai {
 
     Future<void> go() async {
       try {
-        final model = talk.model ?? models.first.id;
+        final model = talk.model ?? models.first.id, strength = talk.strength ?? _usual;
         // The running program knows the talk so far if it was part of all of it. Otherwise a new one is told everything.
         var run = _run;
-        final known = run != null && run.knows(talk, model);
+        final known = run != null && run.knows(talk, model, strength);
         if (!known) {
           run?.end();
-          run = _run = await _start(talk, model);
+          run = _run = await _start(talk, model, strength);
         }
         mine = run;
         if (out.isClosed) return run.end();
@@ -253,7 +265,7 @@ class NoClaude implements Ai {
 
 /// One running program, for one chat.
 class _Run {
-  _Run(this.process, this.chat, this.model) {
+  _Run(this.process, this.chat, this.model, this.strength) {
     process.stdout
         .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
@@ -264,7 +276,7 @@ class _Run {
   }
 
   final Process process;
-  final String chat, model;
+  final String chat, model, strength;
 
   /// The messages that this program has read, and its own answers.
   List<String> told = [];
@@ -280,8 +292,8 @@ class _Run {
   DateTime? _until;
   Timer? _patience;
 
-  bool knows(Talk t, String model) {
-    if (_ended || busy || t.chat != chat || model != this.model) return false;
+  bool knows(Talk t, String model, String strength) {
+    if (_ended || busy || t.chat != chat || model != this.model || strength != this.strength) return false;
     final before = [for (final s in t.before) s.id], mine = {...told};
     return before.isNotEmpty && before.last == told.lastOrNull && before.every(mine.contains);
   }
@@ -304,10 +316,7 @@ class _Run {
   void _wait() {
     _patience?.cancel();
     if (!busy) return;
-    _patience = Timer(
-      const Duration(minutes: 3),
-      () => _finish(const AiProblem(Trouble.broken, 'No answer came. Try again.')),
-    );
+    _patience = Timer(patience(strength), () => _finish(const AiProblem(Trouble.broken, 'No answer came. Try again.')));
   }
 
   void _finish(AiProblem? problem) {

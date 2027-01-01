@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app_services.dart';
 import '../ui/glass/chat_pane.dart';
+import '../ui/glass/glass_look.dart';
 import '../ui/reader_screen.dart';
 import 'chat_panel.dart';
 import 'folder_paper.dart';
@@ -94,7 +95,7 @@ Future<void> openFolderChat(BuildContext context, AppServices app, String folder
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (context) => Scaffold(
-          backgroundColor: Colors.black,
+          backgroundColor: GlassLook.of(context).chat.solid,
           body: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 760), // longer lines are hard to read

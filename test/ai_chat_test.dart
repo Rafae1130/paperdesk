@@ -68,7 +68,7 @@ class _Ai implements Ai {
   @override
   bool get signedIn => true;
   @override
-  List<AiModel> get models => const [(id: 'm', name: 'M')];
+  List<AiModel> get models => const [AiModel('m', 'M')];
   @override
   Stream<String> answer(Talk talk) {
     talk.check();

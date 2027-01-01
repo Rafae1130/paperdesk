@@ -13,10 +13,15 @@ abstract class PanelGlide {
   /// Lets it go to [target] from where it is now. Without a [speed] it keeps the one that it has.
   void to(double target, {double? speed});
 
-  /// Everything of the panel is in [child], with the free room [margin] around its [surface].
+  /// Its place on the screen changes, or has come to rest.
+  void changing(bool on);
+
+  /// Everything of the panel is in [child], with the free room [margin] around its [surface]. [place] is where it lies on the screen,
+  /// [away] the way from there over the right edge.
   Widget build(
     BuildContext context, {
-    required double width,
+    required Rect place,
+    required double away,
     required EdgeInsets margin,
     required GlassSurface surface,
     required Widget child,

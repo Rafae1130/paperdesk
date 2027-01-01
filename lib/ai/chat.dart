@@ -121,6 +121,7 @@ class Answer {
     required this.at,
     required this.by,
     this.model,
+    this.strength,
     this.text = '',
     this.state = AnswerState.coming,
     this.problem,
@@ -133,9 +134,9 @@ class Answer {
   final String follows;
   final int at;
 
-  /// Which AI, and its model.
+  /// Which AI, its model, and how long it was to think; null if that was not chosen.
   final String by;
-  final String? model;
+  final String? model, strength;
   final AnswerState state;
 
   /// Why it broke off.
@@ -152,6 +153,7 @@ class Answer {
     at: at,
     by: by,
     model: model,
+    strength: strength,
     text: text,
     state: state,
     problem: problem,
@@ -165,6 +167,7 @@ class Answer {
     'at': at,
     'by': by,
     'model': ?model,
+    'strength': ?strength,
     't': text,
     'state': state.name,
     if (problem case final p?) ...{
@@ -358,6 +361,7 @@ class ChatBook {
     at: m['at']! as int,
     by: m['by'] as String? ?? '',
     model: m['model'] as String?,
+    strength: m['strength'] as String?,
     text: m['t'] as String? ?? '',
     state: AnswerState.values.asNameMap()[m['state']] ?? AnswerState.done,
     problem: switch (m['why']) {
@@ -415,7 +419,7 @@ class ChatBook {
 
   /// Begins another attempt at an answer. Until it is over it is kept on this device only, apart from what syncs: sending the paper's
   /// notes file again with every few words would be work that pen and finger can feel.
-  Answer begin(String doc, Question q, {required String by, String? model}) {
+  Answer begin(String doc, Question q, {required String by, String? model, String? strength}) {
     final a = Answer(
       id: Store.newId(),
       chat: q.chat,
@@ -423,6 +427,7 @@ class ChatBook {
       at: _after(chat(doc, q.chat)),
       by: by,
       model: model,
+      strength: strength,
       sources: {},
     );
     saveComing(doc, a);

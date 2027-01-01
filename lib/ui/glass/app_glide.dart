@@ -25,15 +25,19 @@ class AppGlide implements PanelGlide {
   void to(double target, {double? speed}) => _at.springTo(target, GlassSprings.panel, speed: speed);
 
   @override
+  void changing(bool on) {}
+
+  @override
   Widget build(
     BuildContext context, {
-    required double width,
+    required Rect place,
+    required double away,
     required EdgeInsets margin,
     required GlassSurface surface,
     required Widget child,
   }) => AnimatedBuilder(
     animation: _at,
-    builder: (context, child) => Transform.translate(offset: Offset((1 - _at.value) * width, 0), child: child),
+    builder: (context, child) => Transform.translate(offset: Offset((1 - _at.value) * away, 0), child: child),
     child: RepaintBoundary(child: child),
   );
 

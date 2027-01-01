@@ -27,6 +27,8 @@ There is an Android version as well (`flutter build apk --release`). It needs a 
 - **GPT** works on every device. Open the chat beside a paper and sign in with your ChatGPT account. It was tried with a Plus plan.
 - **Claude** works on Windows and Linux. It needs the [Claude Code](https://claude.com/claude-code) program on the same computer, signed in with your Claude subscription.
 
+Two buttons under the question choose the model and how long it thinks. The chat opens at the right edge; drag it by its upper end to move it anywhere.
+
 Nothing is sent to an AI until you ask a question. Papers and folders can be marked "Never send to an AI".
 
 ## Where your files are

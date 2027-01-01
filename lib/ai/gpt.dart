@@ -32,13 +32,36 @@ class Gpt implements Ai {
   List<AiModel> get models {
     try {
       return [
-        for (final m in jsonDecode(access.store.kv(_list) ?? '[]') as List)
-          (id: m['id'] as String, name: m['name'] as String),
+        for (final m in _kept)
+          AiModel(
+            m['id'] as String,
+            m['name'] as String,
+            strengths: (m['strengths'] as List?)?.cast<String>() ?? const ['low', 'medium', 'high'],
+          ),
       ];
     } catch (_) {
       return const [];
     }
   }
+
+  List<Map> get _kept => (jsonDecode(access.store.kv(_list) ?? '[]') as List).cast();
+
+  /// Whether there is no list yet, or one from a version of Paperdesk that did not ask for the strengths.
+  bool get outdated {
+    try {
+      return _kept.isEmpty || _kept.any((m) => !m.containsKey('strengths'));
+    } catch (_) {
+      return true;
+    }
+  }
+
+  /// What OpenAI says that a model can do; null if it says nothing about it.
+  static List<String>? _strengths(Object? levels) => levels is List
+      ? [
+          for (final l in levels)
+            if ((l is Map ? l['effort'] : l) case final String s when strengthNames.containsKey(s)) s,
+        ]
+      : null;
 
   /// Asks for the models that this account can use.
   Future<List<AiModel>> look() async {
@@ -54,16 +77,17 @@ class Gpt implements Ai {
       final all = [
         for (final m in (jsonDecode(text) as Map)['models'] as List)
           if (m['visibility'] == 'list')
-            (id: m['slug'] as String, name: m['display_name'] as String? ?? m['slug'] as String),
+            {
+              'id': m['slug'] as String,
+              'name': m['display_name'] as String? ?? m['slug'] as String,
+              'strengths': _strengths(m['supported_reasoning_levels']),
+            },
       ];
-      final sorted = [...all.where((m) => m.id == _preset), ...all.where((m) => m.id != _preset)];
       access.store.setKv(
         _list,
-        jsonEncode([
-          for (final m in sorted) {'id': m.id, 'name': m.name},
-        ]),
+        jsonEncode([...all.where((m) => m['id'] == _preset), ...all.where((m) => m['id'] != _preset)]),
       );
-      return sorted;
+      return models;
     } catch (_) {
       throw const AiProblem(Trouble.broken, 'OpenAI\'s list of models could not be read. Try again later.');
     }
@@ -97,6 +121,7 @@ class Gpt implements Ai {
         ...t.before.map(line),
         line(t.question),
       ],
+      if (t.strength case final s?) 'reasoning': {'effort': s},
       'store': false,
       'stream': true,
     };
@@ -129,7 +154,7 @@ class Gpt implements Ai {
         if (res.statusCode != 200) throw _problem(res.statusCode, await _all(res));
         var said = false, complete = false;
         lines = res.stream
-            .timeout(const Duration(minutes: 3))
+            .timeout(patience(talk.strength))
             .transform(const Utf8Decoder(allowMalformed: true))
             .transform(const LineSplitter())
             .listen(
@@ -226,7 +251,11 @@ class Gpt implements Ai {
     }
   }
 
-  static String? _code(Object? error) => error is Map ? (error['code'] ?? error['type'])?.toString() : null;
+  static String? _code(Object? error) => error is! Map
+      ? null
+      : '${error['param']}'.startsWith('reasoning')
+      ? 'strength'
+      : (error['code'] ?? error['type'])?.toString();
 
   static AiProblem _problem(int status, String body) {
     String? code;
@@ -251,9 +280,13 @@ class Gpt implements Ai {
     'subscription_sharing_usage_unavailable' ||
     'subscription_sharing_user_unavailable' ||
     'server_error' => const AiProblem(Trouble.offline, 'OpenAI has a problem at the moment. Try again in a minute.'),
+    'strength' => const AiProblem(
+      Trouble.refused,
+      'This model does not take this strength. Choose another one under the question, or "Default".',
+    ),
     'subscription_sharing_unsupported_capability' || 'model_not_found' => const AiProblem(
       Trouble.refused,
-      'This model cannot take this question. Choose another model at the top.',
+      'This model cannot take this question. Choose another model or strength under the question.',
     ),
     'context_length_exceeded' || 'too large' => const AiProblem(
       Trouble.refused,

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
@@ -203,6 +204,7 @@ class _ChatPanelState extends State<ChatPanel> {
     super.initState();
     _news.addListener(_follow);
     WidgetsBinding.instance.addPostFrameCallback((_) => _toEnd());
+    _getModels();
   }
 
   @override
@@ -262,7 +264,15 @@ class _ChatPanelState extends State<ChatPanel> {
       ..update(() => _desk.signingIn = true);
   }
 
+  /// Gets the list of models that can be chosen, if it is missing. Without a connection it comes the next time.
+  void _getModels() {
+    for (final g in _chats.ais.whereType<Gpt>()) {
+      if (g.signedIn && g.outdated) g.look().then((_) => mounted ? setState(() {}) : null, onError: (Object _) {});
+    }
+  }
+
   void _signedIn() {
+    _getModels();
     final then = _then;
     _then = null;
     _desk.update(() => _desk.signingIn = false);
@@ -483,35 +493,52 @@ class _ChatPanelState extends State<ChatPanel> {
     ),
   );
 
-  static const _look = GlassLook.chatLook;
+  ChatLook get _look => GlassLook.of(context).chatLook;
 
-  /// The AI in use, with its models.
+  /// A button with a menu that stays within the chat. One of its own would open over the paper, as the chat is at the right edge.
+  Widget _menu(String hint, List<PopupMenuEntry<VoidCallback>> Function() items, {required Widget child}) => Builder(
+    builder: (button) => Tooltip(
+      message: hint,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: () async {
+          final screen = Navigator.of(context).overlay!.context.findRenderObject()! as RenderBox;
+          Rect place(BuildContext c) {
+            final box = c.findRenderObject()! as RenderBox;
+            return box.localToGlobal(Offset.zero, ancestor: screen) & box.size;
+          }
+
+          final chat = place(context).deflate(8), at = place(button);
+          final chosen = await showMenu(
+            context: context,
+            position: RelativeRect.fromLTRB(
+              chat.left,
+              at.top,
+              screen.size.width - chat.right,
+              screen.size.height - at.bottom,
+            ),
+            constraints: BoxConstraints(minWidth: 112, maxWidth: math.min(chat.width, 300)),
+            items: items(),
+          );
+          if (mounted) chosen?.call();
+        },
+        child: child,
+      ),
+    ),
+  );
+
+  /// The AI in use, with its account.
   Widget _aiMenu(Ai ai) {
-    final model = _chats.modelOf(ai);
-    return PopupMenuButton<VoidCallback>(
-      tooltip: 'Choose the AI',
-      onSelected: (f) => f(),
-      itemBuilder: (context) => [
-        for (final a in _chats.ais) ...[
-          if (a.missing case final why?)
-            PopupMenuItem(enabled: false, child: Text(why, style: Theme.of(context).textTheme.bodySmall))
-          else if (a.models.isEmpty)
-            CheckedPopupMenuItem(checked: a == ai, value: () => _desk.choose(a, null), child: Text(a.name))
-          else
-            for (final (i, m) in a.models.indexed)
-              CheckedPopupMenuItem(
-                checked: a == ai && (m.id == model || model == null && i == 0),
-                value: () => _desk.choose(a, m.id),
-                child: Text('${a.name}: ${m.name}'),
-              ),
-          const PopupMenuDivider(),
-        ],
+    return _menu(
+      'Account',
+      () => [
+        for (final a in _chats.ais)
+          if (a.missing case final why?) ...[
+            PopupMenuItem(enabled: false, child: Text(why, style: Theme.of(context).textTheme.bodySmall)),
+            const PopupMenuDivider(),
+          ],
         for (final g in _chats.ais.whereType<Gpt>()) ...[
           if (g.signedIn) ...[
-            PopupMenuItem(
-              value: () => g.look().then((_) => _desk.update(() {}), onError: (Object e) => _say('$e')),
-              child: const Text('Update the list of models'),
-            ),
             PopupMenuItem(
               value: () => launchUrl(
                 Uri.parse('https://chatgpt.com/settings/usage'),
@@ -547,6 +574,99 @@ class _ChatPanelState extends State<ChatPanel> {
           ],
         ),
       ),
+    );
+  }
+
+  /// Which model answers the next question, and how long it thinks about it.
+  Widget _choices(Ai ai) {
+    final model = _chats.modelNow(ai), strength = _chats.strengthOf(ai);
+    Widget choice(String hint, String now, List<PopupMenuEntry<VoidCallback>> Function() items) => _menu(
+      hint,
+      items,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(11, 5, 4, 5),
+        decoration: BoxDecoration(
+          color: _look.field,
+          border: Border.all(color: _look.fieldEdge),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                now,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500, color: _look.ink),
+              ),
+            ),
+            Icon(Icons.arrow_drop_down, size: 18, color: _look.soft),
+          ],
+        ),
+      ),
+    );
+    PopupMenuEntry<VoidCallback> row(bool now, VoidCallback take, String name, [String? more]) => CheckedPopupMenuItem(
+      checked: now,
+      value: take,
+      child: more == null
+          ? Text(name)
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(name),
+                Text(
+                  more,
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w400, color: _look.soft),
+                ),
+              ],
+            ),
+    );
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        if (model != null || ai is Gpt && ai.signedIn)
+          choice(
+            'Choose the model',
+            model?.name ?? 'Model',
+            () => [
+              for (final m in ai.models) row(m.id == model?.id, () => _desk.choose(ai, m.id), m.name),
+              if (ai is Gpt) ...[
+                if (model != null) const PopupMenuDivider(),
+                PopupMenuItem(
+                  value: () => ai.look().then(
+                    (_) => mounted ? setState(() {}) : null,
+                    onError: (Object e) => mounted ? _say('$e') : null,
+                  ),
+                  child: const Text('Update the list of models'),
+                ),
+              ],
+            ],
+          ),
+        if (model != null && model.strengths.isNotEmpty)
+          choice(
+            'Choose how long it thinks',
+            'Strength: ${strengthNames[strength] ?? 'Default'}',
+            () => [
+              if (model.usual == null)
+                row(
+                  strength == null,
+                  () => _chats.setStrength(ai, null),
+                  'Default',
+                  'What ${ai.name} itself sets for this model',
+                ),
+              for (final s in model.strengths)
+                row(s == strength, () => _chats.setStrength(ai, s), strengthNames[s]!, switch (s) {
+                  'low' => 'Quickest answers',
+                  'medium' => 'For most questions',
+                  'high' => 'Thinks longer, for hard questions',
+                  'xhigh' => 'Can take minutes',
+                  _ => 'Slowest, uses the most of your allowance',
+                }),
+            ],
+          ),
+      ],
     );
   }
 
@@ -764,7 +884,11 @@ class _ChatPanelState extends State<ChatPanel> {
     final end = ended == null
         ? null
         : Text(ended, style: open && a.state == AnswerState.broken ? TextStyle(color: theme.colorScheme.error) : small);
-    final who = Text([ai.name, ?model, _date(a.at)].join(' · '), overflow: TextOverflow.ellipsis, style: small);
+    final who = Text(
+      [ai.name, ?model, ?strengthNames[a.strength], _date(a.at)].join(' · '),
+      overflow: TextOverflow.ellipsis,
+      style: small,
+    );
     if (a.text.isEmpty) {
       return Padding(
         padding: const EdgeInsets.only(bottom: 10),
@@ -872,8 +996,6 @@ class _ChatPanelState extends State<ChatPanel> {
   Widget _foot(Ai ai, String? closed) {
     final d = _desk, theme = Theme.of(context), paper = widget.paper, coming = _chats.coming[d.chat];
     final why = closed != null ? '$closed Nothing of it is sent.' : ai.missing;
-    final model = ai.models.where((m) => m.id == _chats.modelOf(ai)).firstOrNull?.name;
-    final who = [ai.name, if (model != null) '($model)'].join(' ');
     if (why != null) {
       return Padding(
         padding: const EdgeInsets.all(14),
@@ -954,6 +1076,8 @@ class _ChatPanelState extends State<ChatPanel> {
               ),
             ),
             const SizedBox(height: 8),
+            _choices(ai),
+            const SizedBox(height: 8),
             if (_folder == null)
               Wrap(
                 spacing: 6,
@@ -987,9 +1111,9 @@ class _ChatPanelState extends State<ChatPanel> {
             const SizedBox(height: 4),
             Text(
               _folder != null
-                  ? 'To $who goes the text of the papers, without those left out.'
+                  ? 'To ${ai.name} goes the text of the papers, without those left out.'
                         '${untold ? ' Some earlier answers do not go along: a paper was closed or deleted since, or two devices asked at once.' : ''}'
-                  : 'To $who goes ${_along(d.whole, d.parts)}.',
+                  : 'To ${ai.name} goes ${_along(d.whole, d.parts)}.',
               style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
             ),
           ],
@@ -1008,7 +1132,8 @@ class _SendButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const look = GlassLook.chatLook, shape = BorderRadius.all(Radius.circular(15));
+    final look = GlassLook.of(context).chatLook;
+    const shape = BorderRadius.all(Radius.circular(15));
     return Tooltip(
       message: hint,
       child: Semantics(
@@ -1048,7 +1173,7 @@ class _PartView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const look = GlassLook.chatLook;
+    final look = GlassLook.of(context).chatLook;
     final theme = Theme.of(context), p = part, writing = onRemove != null;
     final colour = writing ? look.onQuote : look.questionSoft;
     return Padding(

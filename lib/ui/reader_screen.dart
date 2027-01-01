@@ -429,14 +429,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Widget build(BuildContext context) {
     final wide = MediaQuery.sizeOf(context).width >= 700;
     final chatWidth = (MediaQuery.sizeOf(context).width * 0.34).clamp(320, 480).toDouble(),
-        less = GlassScope.lessOf(context);
+        less = GlassScope.lessOf(context),
+        spot = widget.app.chats.spot;
     if (_chatting || _listing) _chatLast = _chatting;
     _pages
       ..covered = _chatting && !wide && !_picking
       ..beside = !wide
           ? 0
           : _chatting
-          ? chatWidth
+          ? (spot == null ? chatWidth : 0) // moved elsewhere, it is the user's to keep out of the way
           : _listing
           ? _listWidth
           : 0;
@@ -522,6 +523,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
                       onOpen: _chatLast ? _chat : _list,
                       width: _chatting ? chatWidth : _listWidth,
                       surface: _chatting ? GlassLook.of(context).chat : null,
+                      spot: _chatting ? spot : null,
+                      onSpot: _chatting ? (to) => setState(() => widget.app.chats.spot = to) : null,
                       panel: _chatting
                           ? _chatPanel(floating: true)
                           : _listing

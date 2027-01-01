@@ -231,6 +231,7 @@ class FolderPaper extends OpenPaper {
     Question q,
     Answer answer,
     String? model,
+    String? strength,
     List<Turn> turns, {
     required bool Function() stopped,
     required void Function(String) progress,
@@ -283,7 +284,7 @@ class FolderPaper extends OpenPaper {
         ].join('\n\n'),
         before: before,
         question: Said(q.id, byReader: true, text: questionText(q)),
-        model: model,
+        model: model, // without the strength: nobody should wait long for a few words
         check: check,
       );
       try {
@@ -318,6 +319,7 @@ class FolderPaper extends OpenPaper {
       before: before,
       question: Said(q.id, byReader: true, text: questionText(q)),
       model: model,
+      strength: strength,
       check: check,
     );
   }

@@ -138,7 +138,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     if (_show == _Show.folder && open == null) _show = _Show.all;
     final inside = open == null || _query.isNotEmpty ? const <Folder>[] : open.children;
     final width = MediaQuery.sizeOf(context).width, wide = width >= 700, chat = (width * 0.34).clamp(320.0, 480.0);
-    final asking = _asking && wide && open != null;
+    final asking = _asking && wide && open != null, docked = asking && _app.chats.spot == null;
     final places = _places();
     final shown = _visible(docs);
     return GlassScaffold(
@@ -200,7 +200,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
       floatingActionButton: AnimatedPadding(
         duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 300),
         curve: Curves.easeOutCubic,
-        padding: EdgeInsets.only(right: asking ? chat : 0),
+        padding: EdgeInsets.only(right: docked ? chat : 0),
         child: FloatingActionButton.extended(
           onPressed: _pick,
           icon: const Icon(Icons.add),
@@ -213,6 +213,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
         onOpen: (on) => setState(() => _asking = on),
         width: chat,
         surface: GlassLook.of(context).chat,
+        spot: _app.chats.spot,
+        onSpot: (to) => setState(() => _app.chats.spot = to),
         panel: open == null
             ? const SizedBox.shrink()
             : FolderChat(
@@ -223,7 +225,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               ),
         page: Row(
           children: [
-            if (wide && (!asking || width >= 1100))
+            if (wide && (!docked || width >= 1100))
               SizedBox(
                 width: 300,
                 child: GlassSide(child: PlacesPanel(child: places)),
