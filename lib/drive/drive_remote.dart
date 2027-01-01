@@ -129,6 +129,7 @@ class DriveRemote implements Remote, RemotePdfs {
       'pdf' => RemoteKind.pdf,
       'notes' => RemoteKind.notes,
       'tree' => RemoteKind.folders,
+      'live' => RemoteKind.live,
       _ => null,
     };
     if (kind == null) return null;
@@ -165,7 +166,7 @@ class DriveRemote implements Remote, RemotePdfs {
       final j = await _get('/drive/v3/files', {
         'q':
             "appProperties has { key='$_kind' and value='pdf' } or appProperties has { key='$_kind' and value='notes' } "
-            "or appProperties has { key='$_kind' and value='tree' }",
+            "or appProperties has { key='$_kind' and value='tree' } or appProperties has { key='$_kind' and value='live' }",
         'pageSize': '1000',
         'spaces': 'drive',
         'fields': 'nextPageToken,files($_fileFields)',
@@ -420,6 +421,10 @@ class DriveRemote implements Remote, RemotePdfs {
   @override
   Future<RemoteFile> createFolders(String id, String device, List<int> bytes) =>
       _createJson(id, 'folders.$device.json', {_kind: 'tree', _device: device}, bytes);
+
+  @override
+  Future<RemoteFile> createLive(String id, String device, List<int> bytes) =>
+      _createJson(id, 'live.$device.json', {_kind: 'live', _device: device}, bytes);
 
   Future<RemoteFile> _createJson(String id, String name, Map<String, String> props, List<int> bytes) async {
     final folder = await _folder();

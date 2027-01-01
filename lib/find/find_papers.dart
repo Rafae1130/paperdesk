@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../app_services.dart';
 import '../core/folders.dart';
 import '../core/store.dart';
+import '../ui/field_rim.dart';
 import 'download_source.dart';
 import 'paper_search.dart';
 
@@ -273,6 +274,7 @@ class _FindPapersState extends State<FindPapers> {
                   const Text('Search words and filters go to OpenAlex. Your library is not sent.'),
                   const SizedBox(height: 12),
                   TextField(
+                    cursorOpacityAnimates: cursorFades,
                     controller: _topic,
                     decoration: const InputDecoration(labelText: 'Topic', border: OutlineInputBorder()),
                     onSubmitted: (_) {
@@ -302,6 +304,7 @@ class _FindPapersState extends State<FindPapers> {
                       SizedBox(
                         width: 110,
                         child: TextField(
+                          cursorOpacityAnimates: cursorFades,
                           controller: _from,
                           keyboardType: TextInputType.number,
                           decoration: const InputDecoration(labelText: 'From year'),
@@ -310,6 +313,7 @@ class _FindPapersState extends State<FindPapers> {
                       SizedBox(
                         width: 110,
                         child: TextField(
+                          cursorOpacityAnimates: cursorFades,
                           controller: _to,
                           keyboardType: TextInputType.number,
                           decoration: const InputDecoration(labelText: 'To year'),
@@ -328,6 +332,7 @@ class _FindPapersState extends State<FindPapers> {
                     children: [
                       const Text('Stored on this device only. A free key gives a larger daily search allowance.'),
                       TextField(
+                        cursorOpacityAnimates: cursorFades,
                         controller: _key,
                         obscureText: true,
                         autocorrect: false,

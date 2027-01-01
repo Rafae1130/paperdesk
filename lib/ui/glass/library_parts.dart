@@ -1,7 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'glass.dart';
-import 'themes.dart';
 
 /// A panel of glass beside the papers.
 class GlassSide extends StatelessWidget {
@@ -15,34 +14,6 @@ class GlassSide extends StatelessWidget {
     behind: Behind.ground,
     child: child,
   );
-}
-
-/// The folders, with the switch for less movement below them.
-class PlacesPanel extends StatelessWidget {
-  const PlacesPanel({super.key, required this.child});
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final less = LessGlass.of(context);
-    return Column(
-      children: [
-        Expanded(
-          child: Padding(padding: const EdgeInsets.all(10), child: child),
-        ),
-        const ThemeRow(),
-        if (less != null)
-          SwitchListTile(
-            dense: true,
-            contentPadding: const EdgeInsets.fromLTRB(20, 0, 12, 4),
-            title: const Text('Less movement and glass'),
-            subtitle: const Text('Flat colours, nothing slides'),
-            value: less.value,
-            onChanged: (on) => less.value = on,
-          ),
-      ],
-    );
-  }
 }
 
 /// What the rows below it are.

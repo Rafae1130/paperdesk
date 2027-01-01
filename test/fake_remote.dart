@@ -121,6 +121,9 @@ class FakeRemote implements Remote, RemotePdfs {
   double faultRate;
   bool online = true;
 
+  /// Files of this kind cannot be read, whatever is tried.
+  RemoteKind? refused;
+
   /// Downloads lose their last bytes.
   bool damaged = false;
 
@@ -177,6 +180,10 @@ class FakeRemote implements Remote, RemotePdfs {
   @override
   Future<RemoteFile> createNotes(String id, String pdfId, String device, List<int> bytes) =>
       _call(() => _create(id, _File(RemoteKind.notes, '$pdfId.$device.json', bytes, pdfId: pdfId)));
+
+  @override
+  Future<RemoteFile> createLive(String id, String device, List<int> bytes) =>
+      _call(() => _create(id, _File(RemoteKind.live, 'live.$device.json', bytes)));
 
   @override
   Future<RemoteFile> createFolders(String id, String device, List<int> bytes) =>
@@ -243,6 +250,7 @@ class FakeRemote implements Remote, RemotePdfs {
 
   @override
   Future<List<int>> readNotes(String id) => _call(() {
+    if (_get(id).kind == refused) throw const RemoteException('refused');
     cloud.notesRead++;
     return _get(id).bytes;
   });

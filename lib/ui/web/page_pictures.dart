@@ -60,7 +60,8 @@ class _Grid {
 /// The pictures of one page: a small one of all of it, which is quickly made, and sharp ones of the parts near the screen.
 class SheetPictures {
   SheetPictures(this.sheet) {
-    element.style.cssText = 'position: absolute; inset: 0';
+    // Touches belong to the page: a picture can be replaced while a finger is on it, and then nobody would hear that it is lifted.
+    element.style.cssText = 'position: absolute; inset: 0; pointer-events: none';
   }
 
   final Sheet sheet;

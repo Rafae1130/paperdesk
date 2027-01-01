@@ -8,7 +8,6 @@ import 'package:path/path.dart' as path;
 import 'package:pdfrx/pdfrx.dart';
 
 import '../ai/ai.dart' show chatOn;
-import '../ai/area_overlay.dart';
 import '../ai/chat.dart' show Figure, Part, Passage;
 import '../ai/chat_panel.dart';
 import '../ai/paper.dart';
@@ -20,11 +19,13 @@ import '../platform/platform.dart';
 import 'broken_paper.dart';
 import 'glass/chat_pane.dart';
 import 'glass/glass.dart';
+import 'glass/paper_route.dart';
 import 'glass/side_panel.dart';
 import 'glass/themes.dart';
 import 'glass/tool_bar.dart';
 import 'glass/top_bar.dart';
 import 'mark_list.dart';
+import 'mark_text.dart';
 import 'message.dart';
 import 'options_card.dart';
 import 'page_map.dart';
@@ -102,10 +103,20 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _pages
       ..addListener(_refresh)
       ..onAsk = _askSelection;
+    _reader.mapOf = (page) {
+      final pages = (_paper ?? _held?.document)?.pages ?? const [];
+      return page > pages.length ? null : PageMap.points(pages[page - 1]);
+    };
+    _reader.onKept = () {
+      if (mounted) ScaffoldMessenger.of(context).say('Left as it is: another device has changed it since.');
+    };
+    _reader.onAsked = (page, lines, text) =>
+        _ask([text.isEmpty ? Figure(page, lines.single) : Passage(page, text, lines: lines)]);
     if (widget.chat case final c?) _desk.open(c);
     _chatting = chatOn && (widget.chat != null || widget.app.chats.panelOpen);
     if (!kIsWeb) _viewer.addListener(_moved);
     widget.app.pdfs.opened(widget.docId);
+    widget.app.live.opened(widget.docId);
     _load().then((_) => _initialPlace());
   }
 
@@ -125,7 +136,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
   // The chat beside the paper (lib/ai)
 
   late final _desk = ChatDesk(widget.app.chats, widget.docId);
-  bool _chatting = false, _picking = false;
+  bool _chatting = false;
+  final _chatButton = GlobalKey(), _listButton = GlobalKey();
 
   /// What the panel at the side shows, or showed last: it can be pulled back while it goes away.
   bool _chatLast = false;
@@ -140,7 +152,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   void _chat(bool on) {
-    _pages.stopPicking?.call();
+    _reader.stopAsking();
     setState(() {
       _chatting = on;
       if (on) _listing = false;
@@ -156,7 +168,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   void _ask(List<Part> parts) {
-    if (parts.isEmpty) return ScaffoldMessenger.of(context).say('Select some words on the page first.');
     if (!_chatting) _chat(true);
     _desk
       ..add(parts)
@@ -170,7 +181,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _pages.uncover?.call(page, place));
   }
 
-  /// The words that are selected on the page now.
+  /// The words that are selected on the page now. If there are none, the user can mark some.
   Future<void> _askSelection() async {
     final parts = <Part>[];
     if (kIsWeb) {
@@ -181,8 +192,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
         parts.add(Passage(w.page, w.text, lines: w.lines));
       }
     }
-    if (mounted) _ask(parts);
+    if (!mounted) return;
+    parts.isEmpty ? _mark(Tool.askWords) : _ask(parts);
   }
+
+  /// For a question; once more ends it.
+  void _mark(Tool t) => _reader.tool == t ? _reader.stopAsking() : _reader.tool = t;
 
   void _askMark(Annotation a) => _ask([
     switch (a) {
@@ -191,15 +206,6 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _ => Figure(a.page, a.bounds),
     },
   ]);
-
-  Future<void> _pickFigure() async {
-    if (_picking) return _pages.stopPicking?.call();
-    setState(() => _picking = true);
-    final got = await _pages.pickArea?.call();
-    if (!mounted) return;
-    setState(() => _picking = false);
-    if (got != null) _ask([Figure(got.page, got.box)]);
-  }
 
   void _showPlace(int page, [Place? place]) {
     if (MediaQuery.sizeOf(context).width < 700) _chat(false); // the panel lies over the page
@@ -228,9 +234,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
       paper: _forChat,
       onClose: () => _chat(false),
       goTo: _showPlace,
-      onWords: _askSelection,
-      onFigure: _pickFigure,
-      picking: _picking,
+      onWords: _reader.tool == Tool.askWords ? _reader.stopAsking : _askSelection,
+      onFigure: () => _mark(Tool.askFigure),
+      marksWords: _reader.tool == Tool.askWords,
+      marksFigure: _reader.tool == Tool.askFigure,
       onKeep: _keepNote,
     ),
   );
@@ -326,6 +333,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
     _desk.dispose();
     widget.app.pdfs.closed(widget.docId);
+    widget.app.live.closed(widget.docId);
     _download.dispose();
     _search.dispose();
     _pages.dispose();
@@ -337,6 +345,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     _reader.dispose();
     // A highlight may still wait for the words under it, and only an open PDF has them.
     final paper = _paper, held = _held;
+    _openPaper?.close();
     _reader.settled.whenComplete(() {
       paper?.dispose().ignore();
       held?.removeListener(_hold);
@@ -347,7 +356,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   /// Only for the web version: there the browser selects the words.
   Future<void> _withWords(void Function(int page, ({List<Box> lines, String text}) words) use) async {
-    final words = _pages.words, paper = _paper;
+    final words = _pages.wordsJustNow, paper = _paper;
     if (paper == null) return;
     for (final w in words) {
       final text = await _reader.textOf(paper.pages[w.page - 1]);
@@ -415,10 +424,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   void _escape() {
-    if (_picking) return _pages.stopPicking?.call();
+    if (_reader.tool.asks) return _reader.stopAsking();
     if (_searching) return _toggleSearch();
     _pages.unselect?.call();
     _reader.tool = Tool.browse;
+  }
+
+  void _rewrite(Annotation a) {
+    final pdf = _paper ?? _held?.document;
+    if (pdf != null) rewriteMark(context, _reader, PageMap.points(pdf.pages[a.page - 1]), a).ignore();
   }
 
   void _delete() {
@@ -428,19 +442,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
   @override
   Widget build(BuildContext context) {
     final wide = MediaQuery.sizeOf(context).width >= 700;
-    final chatWidth = (MediaQuery.sizeOf(context).width * 0.34).clamp(320, 480).toDouble(),
+    final size = widget.app.chats.size,
+        chatWidth = SidePanel.widthOn(MediaQuery.sizeOf(context).width, size.width),
         less = GlassScope.lessOf(context),
         spot = widget.app.chats.spot;
     if (_chatting || _listing) _chatLast = _chatting;
-    _pages
-      ..covered = _chatting && !wide && !_picking
-      ..beside = !wide
-          ? 0
-          : _chatting
-          ? (spot == null ? chatWidth : 0) // moved elsewhere, it is the user's to keep out of the way
-          : _listing
-          ? _listWidth
-          : 0;
+    _pages.beside = !wide
+        ? 0
+        : _chatting
+        ? (spot == null ? chatWidth : 0) // moved elsewhere, it is the user's to keep out of the way
+        : _listing
+        ? _listWidth
+        : 0;
     // The tools stay in the middle of what can be seen of the page.
     Widget beside(Widget tools) => Positioned.fill(
       child: AnimatedPadding(
@@ -465,114 +478,122 @@ class _ReaderScreenState extends State<ReaderScreen> {
       },
       child: ListenableBuilder(
         listenable: _shown,
-        builder: (context, _) => HintArea(
-          child: GlassScaffold(
-            motion: _motion,
-            body: BelowTopBar(
-              bar: GlassTopBar(
-                titleSpacing: 0,
-                title: _title(),
-                actions: _barButtons([
-                  if (wide) const ThemeButton(),
-                  IconButton(
-                    tooltip: 'Undo',
-                    onPressed: _reader.canUndo ? _reader.undo : null,
-                    icon: const Icon(Icons.undo),
-                  ),
-                  IconButton(
-                    tooltip: 'Redo',
-                    onPressed: _reader.canRedo ? _reader.redo : null,
-                    icon: const Icon(Icons.redo),
-                  ),
-                  IconButton(tooltip: 'Search', onPressed: _toggleSearch, icon: const Icon(Icons.search)),
-                  IconButton(
-                    tooltip: 'List of marks',
-                    isSelected: _listing,
-                    onPressed: () => _list(!_listing),
-                    icon: const Icon(Icons.list_alt),
-                  ),
-                  if (chatOn)
+        builder: (context, _) {
+          // In here, as it also changes with the tool: the chat makes room while something is marked for it.
+          _pages.covered = _chatting && !wide && !_reader.tool.asks;
+          return HintArea(
+            child: GlassScaffold(
+              motion: _motion,
+              body: BelowTopBar(
+                bar: GlassTopBar(
+                  titleSpacing: 0,
+                  title: _title(),
+                  actions: _barButtons([
+                    if (MediaQuery.sizeOf(context).width >= ThemeButton.room) const ThemeButton(behind: Behind.pages),
                     IconButton(
-                      tooltip: 'Ask an AI about this paper',
-                      isSelected: _chatting,
-                      onPressed: () => _chat(!_chatting),
-                      icon: const Icon(Icons.forum_outlined),
+                      tooltip: 'Undo',
+                      onPressed: _reader.canUndo ? _reader.undo : null,
+                      icon: const Icon(Icons.undo),
                     ),
-                  if (!kIsWeb)
                     IconButton(
-                      tooltip: 'Export a copy with the marks in it',
-                      onPressed: _export,
-                      icon: const Icon(Icons.ios_share),
+                      tooltip: 'Redo',
+                      onPressed: _reader.canRedo ? _reader.redo : null,
+                      icon: const Icon(Icons.redo),
                     ),
-                  SyncBadge(app: widget.app, docId: widget.docId, button: wide),
-                ]),
-              ),
-              child: Column(
-                children: [
-                  if (_searching)
-                    FindBar(
-                      search: _search,
-                      field: _searchField,
-                      focus: _searchFocus,
-                      control: _pages,
-                      onClose: _toggleSearch,
+                    IconButton(tooltip: 'Search', onPressed: _toggleSearch, icon: const Icon(Icons.search)),
+                    IconButton(
+                      key: _listButton,
+                      tooltip: 'List of marks',
+                      isSelected: _listing,
+                      onPressed: () => _list(!_listing),
+                      icon: const Icon(Icons.list_alt),
                     ),
-                  Expanded(
-                    child: SidePanel(
-                      open: (_chatting || _listing) && wide,
-                      onOpen: _chatLast ? _chat : _list,
-                      width: _chatting ? chatWidth : _listWidth,
-                      surface: _chatting ? GlassLook.of(context).chat : null,
-                      spot: _chatting ? spot : null,
-                      onSpot: _chatting ? (to) => setState(() => widget.app.chats.spot = to) : null,
-                      panel: _chatting
-                          ? _chatPanel(floating: true)
-                          : _listing
-                          ? _markList()
-                          : const SizedBox.shrink(),
-                      // Floating, so the page does not jump when a tool is picked. The web version's pages have the bar in them.
-                      page: Stack(
-                        children: [
-                          Positioned.fill(child: _paperPages()),
-                          if (_offers() case final o? when !kIsWeb)
-                            beside(
-                              Align(
-                                alignment: o.atTop ? Alignment.topCenter : Alignment.bottomCenter,
-                                child: SafeArea(child: ExcludeFocus(child: OptionsCard(o))),
+                    if (chatOn)
+                      IconButton(
+                        key: _chatButton,
+                        tooltip: 'Ask an AI about this paper',
+                        isSelected: _chatting,
+                        onPressed: () => _chat(!_chatting),
+                        icon: const Icon(Icons.forum_outlined),
+                      ),
+                    if (!kIsWeb)
+                      IconButton(
+                        tooltip: 'Export a copy with the marks in it',
+                        onPressed: _export,
+                        icon: const Icon(Icons.ios_share),
+                      ),
+                    SyncBadge(app: widget.app, docId: widget.docId, button: wide),
+                  ]),
+                ),
+                child: Column(
+                  children: [
+                    if (_searching)
+                      FindBar(
+                        search: _search,
+                        field: _searchField,
+                        focus: _searchFocus,
+                        control: _pages,
+                        onClose: _toggleSearch,
+                      ),
+                    Expanded(
+                      child: SidePanel(
+                        open: (_chatting || _listing) && wide,
+                        onOpen: _chatLast ? _chat : _list,
+                        width: _chatting ? chatWidth : _listWidth,
+                        surface: _chatting ? GlassLook.of(context).chat : null,
+                        spot: _chatting ? spot : null,
+                        onSpot: _chatting ? (to) => setState(() => widget.app.chats.spot = to) : null,
+                        high: _chatting ? size.high : null,
+                        onSize: _chatting
+                            ? (width, high) => setState(() => widget.app.chats.resize(width, high))
+                            : null,
+                        button: () => placeOf(_chatLast ? _chatButton : _listButton),
+                        panel: _chatting
+                            ? _chatPanel(floating: true)
+                            : _listing
+                            ? _markList()
+                            : const SizedBox.shrink(),
+                        // Floating, so the page does not jump when a tool is picked. The web version's pages have the bar in them.
+                        page: Stack(
+                          children: [
+                            Positioned.fill(child: _paperPages()),
+                            if (_offers() case final o? when !kIsWeb)
+                              beside(
+                                Align(
+                                  alignment: o.atTop ? Alignment.topCenter : Alignment.bottomCenter,
+                                  child: SafeArea(child: ExcludeFocus(child: OptionsCard(o))),
+                                ),
                               ),
-                            ),
-                          if (!kIsWeb && _open)
-                            beside(
-                              Align(
-                                alignment: Alignment.bottomCenter,
-                                child: SafeArea(
-                                  minimum: const EdgeInsets.only(bottom: GlassToolBar.edge),
-                                  child: ExcludeFocus(
-                                    child: GlassToolBar(
-                                      tools: _tools(),
-                                      motion: _motion,
-                                      page: _pageShown,
-                                      pages: () => _viewer.isReady ? _viewer.pageCount : null,
+                            if (!kIsWeb && _open)
+                              beside(
+                                Align(
+                                  alignment: Alignment.bottomCenter,
+                                  child: SafeArea(
+                                    minimum: const EdgeInsets.only(bottom: GlassToolBar.edge),
+                                    child: ExcludeFocus(
+                                      child: GlassToolBar(
+                                        tools: _tools(),
+                                        motion: _motion,
+                                        page: _pageShown,
+                                        pages: () => _viewer.isReady ? _viewer.pageCount : null,
+                                      ),
                                     ),
                                   ),
                                 ),
                               ),
-                            ),
-                          if (!kIsWeb && _pdf != null)
-                            Positioned.fill(
-                              child: AreaOverlay(control: _pages, viewer: _viewer),
-                            ),
-                          if (_chatting && !wide && !_picking) Positioned.fill(child: _chatPanel(floating: false)),
-                        ],
+                            if (_chatting && !wide && !_reader.tool.asks)
+                              Positioned.fill(child: _chatPanel(floating: false)),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                  if (_listing && !wide) SizedBox(height: 220, child: _markList()),
-                ],
+                    if (_listing && !wide) SizedBox(height: 220, child: _markList()),
+                  ],
+                ),
               ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
@@ -629,6 +650,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
       );
     }
     final sel = _reader.selected, tool = _reader.tool;
+    if (tool.asks) {
+      final fingers = const {TargetPlatform.iOS, TargetPlatform.android}.contains(defaultTargetPlatform);
+      return BarOptions(
+        actions: [(icon: Icons.close, label: 'Cancel', onTap: _reader.stopAsking)],
+        hint:
+            '${tool == Tool.askWords ? 'Drag over the words you mean.' : 'Draw a box around the figure.'}'
+            '${fingers ? '\nTwo fingers move the page.' : ''}',
+      );
+    }
     final colours = sel != null ? sel is! Note : const {Tool.highlight, Tool.pen, Tool.text}.contains(tool);
     if (sel == null && !colours) return null;
     final asked = chatOn && sel != null ? widget.app.chats.book.about(widget.docId, sel.id) : null;
@@ -639,6 +669,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       width: tool == Tool.pen ? _reader.penWidth : null,
       onWidth: _reader.setPenWidth,
       actions: [
+        if (sel is Note || sel is TextBox) (icon: Icons.edit_outlined, label: 'Edit', onTap: () => _rewrite(sel!)),
         if (chatOn && sel != null && sel is! Ink)
           (icon: Icons.forum_outlined, label: 'Ask', onTap: () => _askMark(sel)),
         if (asked != null)
@@ -653,8 +684,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         if (sel != null) (icon: Icons.delete_outline, label: 'Delete', onTap: _delete),
       ],
       hint: switch (sel) {
-        Note(:final text) => text,
-        TextBox() => 'Tap again to edit, drag to move',
+        Note() || TextBox() => 'Drag to move',
         _ => null,
       },
       atTop: sel != null && _reader.selectionLow,
@@ -717,11 +747,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
 Future<void> openPaper(BuildContext context, AppServices app, String docId, {String? chat, int? page, String? quote}) {
   final less = GlassScope.lessOf(context);
   return Navigator.of(context).push(
-    PageRouteBuilder<void>(
-      transitionDuration: less ? Duration.zero : const Duration(milliseconds: 160),
-      reverseTransitionDuration: less ? Duration.zero : const Duration(milliseconds: 130),
-      pageBuilder: (_, _, _) => ReaderScreen(app: app, docId: docId, chat: chat, page: page, quote: quote),
-      transitionsBuilder: (_, animation, _, child) => FadeTransition(opacity: animation, child: child),
+    PaperRoute(
+      docId: docId,
+      less: less,
+      paper: ReaderScreen(app: app, docId: docId, chat: chat, page: page, quote: quote),
     ),
   );
 }

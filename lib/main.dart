@@ -9,12 +9,13 @@ import 'app_services.dart';
 import 'platform/already_open.dart';
 import 'platform/wheel.dart';
 import 'platform/platform.dart' show showGround;
-import 'ui/glass/glass.dart';
 import 'ui/glass/themes.dart';
 import 'ui/library_screen.dart';
+import 'ui/web_pages.dart' show watchHover;
 
 Future<void> main(List<String> args) async {
   AppBinding();
+  watchHover();
   await pdfrxFlutterInitialize();
   final options = Options(args);
   // For tests on this computer only; nobody should be able to send the app elsewhere with a link.
@@ -51,17 +52,14 @@ class PaperdeskApp extends StatefulWidget {
 class _PaperdeskAppState extends State<PaperdeskApp> {
   late final _life = AppLifecycleListener(
     onResume: widget.app.sync.now,
+    onShow: widget.app.live.woken,
     onHide: () {
       widget.app.sync.now(); // a tablet soon stops an app that is not in front
       widget.app.pdfs.hidden();
     },
   );
 
-  /// "Less movement and glass", for this device only.
-  late final ValueNotifier<bool> _less = ValueNotifier(widget.app.store.kv('less_glass') == '1')
-    ..addListener(() => widget.app.store.setKv('less_glass', _less.value ? '1' : '0'));
-
-  /// For this device only as well: a tablet may be used in bed, and the PC in the sun.
+  /// For this device only: a tablet may be used in bed, and the PC in the sun.
   late final ValueNotifier<String> _theme = ValueNotifier(AppTheme.of(widget.app.store.kv('theme')).id)
     ..addListener(() {
       widget.app.store.setKv('theme', _theme.value);
@@ -69,7 +67,7 @@ class _PaperdeskAppState extends State<PaperdeskApp> {
     });
 
   void _showGround() {
-    final look = AppTheme.of(_theme.value).look();
+    final look = AppTheme.of(_theme.value).look;
     showGround(look.strip, dark: look.dark);
   }
 
@@ -103,7 +101,6 @@ class _PaperdeskAppState extends State<PaperdeskApp> {
   void dispose() {
     _life.dispose();
     FocusManager.instance.removeEarlyKeyEventHandler(_closeHints);
-    _less.dispose();
     _theme.dispose();
     super.dispose();
   }
@@ -113,24 +110,13 @@ class _PaperdeskAppState extends State<PaperdeskApp> {
     behavior: HitTestBehavior.translucent,
     onPointerDown: (_) => widget.app.sync.touched(),
     child: ListenableBuilder(
-      listenable: Listenable.merge([_less, _theme]),
+      listenable: _theme,
       builder: (context, home) => MaterialApp(
         title: 'Paperdesk',
         debugShowCheckedModeBanner: false,
-        theme: AppTheme.of(_theme.value).look(less: _less.value).theme,
+        theme: AppTheme.of(_theme.value).look.theme,
         themeAnimationDuration: Duration.zero,
-        builder: (context, screen) => LessGlass(
-          value: _less,
-          child: ThemeChoice(
-            value: _theme,
-            child: MediaQuery(
-              // So Flutter's own windows and lists know it as well.
-              data: MediaQuery.of(context)
-                  .copyWith(disableAnimations: _less.value || MediaQuery.disableAnimationsOf(context)),
-              child: screen!,
-            ),
-          ),
-        ),
+        builder: (context, screen) => ThemeChoice(value: _theme, child: screen!),
         home: home,
       ),
       child: LibraryScreen(app: widget.app, openAtStart: widget.openAtStart),

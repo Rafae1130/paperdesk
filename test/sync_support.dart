@@ -43,6 +43,15 @@ class Device {
     start();
   }
 
+  /// All that is here is as the version before notes were put together left it, and now this one is installed.
+  void upgraded() {
+    store.close();
+    sqlite3.open('${tmp.path}/$name.db')
+      ..execute('UPDATE recs SET seen = NULL; ALTER TABLE docs DROP COLUMN pushed_clock;')
+      ..close();
+    start();
+  }
+
   String add(String title) {
     final f = File('${tmp.path}/${_files++}.pdf')..writeAsStringSync('pdf $title $_files');
     final bytes = f.readAsBytesSync();

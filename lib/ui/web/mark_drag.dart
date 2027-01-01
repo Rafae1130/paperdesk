@@ -78,9 +78,14 @@ class MarkDrag {
       cancel();
       return false;
     }
+    // Another device may have changed or deleted it while it was under the finger.
+    final now = reader.current(d.mark);
+    if (s == null || now == null) {
+      cancel();
+      return true;
+    }
     _now = null;
-    if (s == null) return true;
-    final a = s.marks.map.shifted(d.mark, d.by / stack.scale);
+    final a = s.marks.map.shifted(now, d.by / stack.scale);
     reader.selectionLow = isLow(s, a);
     reader.update(a);
     return true;

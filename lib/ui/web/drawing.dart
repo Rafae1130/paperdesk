@@ -68,8 +68,9 @@ class Drawing {
     final k = _stroke = Stroke(reader, at);
     _sheet = _nearest = null;
     _looked = 0;
-    if (k.tool == Tool.highlight) {
-      final s = _sheet = stack.pageAt(at)?.$1;
+    if (k.tool.marksAlong) {
+      // For a question it may begin beside the page.
+      final s = _sheet = (k.tool.asks ? stack.nearest(at) : stack.pageAt(at))?.$1;
       if (s == null) return;
       reader.textOf(s.page).then((t) {
         k.text = t;
@@ -96,7 +97,7 @@ class Drawing {
             _erase(k, p);
           }
         }
-      case Tool.highlight:
+      case Tool.highlight || Tool.askWords || Tool.askFigure:
         k.at = to.last;
         _showMarked();
       default:
@@ -127,9 +128,9 @@ class Drawing {
 
   void _showMarked() {
     final k = _stroke, s = _sheet;
-    if (k == null || s == null || k.text == null) return;
-    final m = k.isTap ? null : s.marks.map.marked(k.text, stack.onSheet(s, k.from), stack.onSheet(s, k.at));
-    s.marks.showNow(m == null || m.lines.isEmpty ? null : k.highlight(m.lines, page: s.number));
+    if (k == null || s == null) return;
+    final a = k.marked(s.marks.map, stack.onSheet(s, k.from), stack.onSheet(s, k.at));
+    s.marks.showNow(a, framed: k.tool == Tool.askFigure ? a : null, scale: stack.scale, rim: 0);
   }
 
   /// The pen has been lifted.
@@ -152,9 +153,12 @@ class Drawing {
         stack.ink.clear();
       case Tool.eraser:
         save();
-        reader.remove(k.erased.values);
-      case Tool.highlight:
-        if (sheet != null) _keepHighlight(k, sheet).ignore();
+        for (final a in k.erased.values) {
+          stack.sheets[a.page]?.marks.hide(a.id, false); // it may have to stay
+        }
+        reader.erase(k.erased.values);
+      case Tool.highlight || Tool.askWords || Tool.askFigure:
+        if (sheet != null) _keepMarked(k, sheet).ignore();
       default:
     }
     _over();
@@ -166,10 +170,16 @@ class Drawing {
     if (left) onOver();
   }
 
-  Future<void> _keepHighlight(Stroke k, Sheet s) async {
+  Future<void> _keepMarked(Stroke k, Sheet s) async {
     // As it was when the pen was lifted; the text may take a moment to come.
     final from = stack.onSheet(s, k.from), to = stack.onSheet(s, k.at);
-    if (!k.isTap) await reader.highlightAlong(s.page, s.marks.map, from, to, colour: k.colour);
+    if (k.isTap) {
+      // Not meant.
+    } else if (k.tool.asks) {
+      await reader.askAlong(s.page, s.marks.map, from, to, tool: k.tool);
+    } else {
+      await reader.highlightAlong(s.page, s.marks.map, from, to, colour: k.colour);
+    }
     if (_sheet != s) s.marks.clearNow(); // unless the next one is there already
   }
 

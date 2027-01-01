@@ -39,6 +39,7 @@ class FindBar extends StatelessWidget {
                 child: Padding(
                   padding: const EdgeInsets.only(left: 18),
                   child: TextField(
+                    cursorOpacityAnimates: cursorFades,
                     controller: field,
                     focusNode: focus,
                     decoration: const InputDecoration(hintText: 'Find in this paper', border: InputBorder.none),

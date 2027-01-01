@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:ui' show Offset;
 
 import '../core/annotation.dart';
+import 'page_map.dart';
 import 'reader_controller.dart';
 
 /// One go of the pen, the highlighter or the eraser, from coming down until it is lifted. It keeps the tool, the colour and the width it
@@ -10,7 +11,12 @@ class Stroke {
   Stroke(ReaderController r, this.from)
     : at = from,
       tool = r.tool,
-      colour = r.tool == Tool.highlight ? r.highlightColour : r.inkColour,
+      colour = switch (r.tool) {
+        Tool.highlight => r.highlightColour,
+        Tool.askWords => 0x551E6EE6,
+        Tool.askFigure => 0x2E1E6EE6,
+        _ => r.inkColour,
+      },
       width = r.penWidth;
 
   final Tool tool;
@@ -37,10 +43,16 @@ class Stroke {
   Ink ink(List<Pt> line, {required int page, String id = ''}) =>
       Ink(id: id, page: page, color: colour, width: width, strokes: [line]);
 
-  Highlight highlight(List<Box> lines, {required int page}) =>
-      Highlight(id: '', page: page, color: colour, lines: lines);
+  /// What the highlighter, or a tool for a question, marks between two places; [map] shows the page. To be shown while it is drawn.
+  Highlight? marked(PageMap map, Offset from, Offset to) {
+    if (isTap || tool != Tool.askFigure && text == null) return null;
+    final m = tool == Tool.askFigure ? map.area(from, to) : map.marked(text, from, to, words: tool.asks);
+    return m == null || m.lines.isEmpty
+        ? null
+        : Highlight(id: '', page: map.page.pageNumber, color: colour, lines: m.lines);
+  }
 
-  /// The page's text once it has come, for the highlighter.
+  /// The page's text once it has come, for those that mark words.
   PageText? text;
 
   /// The way from where it is now to [to], for the eraser: quick moves are reported far apart, and what lies in between is meant too.
@@ -62,12 +74,4 @@ class Stroke {
     erased.addAll({for (final a in hit) a.id: a});
     return hit;
   }
-}
-
-/// With these tools the pen, or whatever draws, never scrolls.
-extension Draws on Tool {
-  bool get draws => switch (this) {
-    Tool.pen || Tool.highlight || Tool.eraser => true,
-    Tool.browse || Tool.text || Tool.note => false,
-  };
 }

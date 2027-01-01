@@ -47,6 +47,10 @@ app.*.map.json
 # Widget Preview related
 .widget_preview/
 
+# The build fetches these
+/packages/flutter_webrtc/third_party/libwebrtc/
+/packages/flutter_webrtc/third_party/downloads/
+
 # Left behind by Cloudflare's upload tool, with the name of the account
 .wrangler/
 node_modules/

@@ -208,12 +208,12 @@ class MarksView {
   void clearNow() => _now.textContent = '';
 
   /// What is being marked or moved, on top of the marks.
-  void showNow(Annotation? a, {Annotation? framed, double scale = 1}) {
+  void showNow(Annotation? a, {Annotation? framed, double scale = 1, double rim = 4}) {
     clearNow();
     if (a != null) _now.append(drawMark(map, a, _colours));
     if (framed != null) {
       _now.append(
-        _rect(map.viewRect(framed.bounds).inflate(4 / scale), {
+        _rect(map.viewRect(framed.bounds).inflate(rim / scale), {
           'fill': 'none',
           'stroke': '#1E88E5',
           'stroke-width': 1.5 / scale,

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart' hide Ink;
 
 import 'glass/glass.dart';
+import 'glass/springy.dart';
 import 'glass/tool_bar.dart';
 import 'pages_control.dart';
 
@@ -12,7 +13,6 @@ class OptionsCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final o = options;
-    final scheme = Theme.of(context).colorScheme;
     return Glass(
       margin: EdgeInsets.fromLTRB(16, 16, 16, o.atTop ? 16 : GlassToolBar.edge + GlassToolBar.height + 10),
       surface: GlassLook.of(context).bar,
@@ -28,18 +28,13 @@ class OptionsCard extends StatelessWidget {
               Semantics(
                 button: true,
                 label: 'Colour',
-                child: InkResponse(
-                  radius: 20,
-                  onTap: () => o.onColour!(c),
-                  child: Container(
-                    width: 26,
-                    height: 26,
-                    margin: const EdgeInsets.symmetric(horizontal: 6),
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: Color(GlassLook.of(context).page.shown(c) | 0xFF000000),
-                      border: Border.all(color: o.colour == c ? scheme.onSurface : Colors.transparent, width: 2.5),
-                    ),
+                selected: o.colour == c,
+                child: Springy(
+                  child: InkResponse(
+                    radius: 21,
+                    splashFactory: NoSplash.splashFactory,
+                    onTap: () => o.onColour!(c),
+                    child: _Colour(GlassLook.of(context).page.shown(c), chosen: o.colour == c),
                   ),
                 ),
               ),
@@ -71,6 +66,38 @@ class OptionsCard extends StatelessWidget {
               ),
             const SizedBox(width: 12),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One to choose from. The one in use is larger, has a tick and a ring at a distance.
+class _Colour extends StatelessWidget {
+  const _Colour(this.colour, {required this.chosen});
+  final int colour;
+  final bool chosen;
+
+  @override
+  Widget build(BuildContext context) {
+    final ring = Theme.of(context).colorScheme.onSurface;
+    return SizedBox(
+      width: chosen ? 46 : 38,
+      height: 48,
+      child: Center(
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          width: chosen ? 36 : 20,
+          height: chosen ? 36 : 20,
+          padding: EdgeInsets.all(chosen ? 2.5 : 0),
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: chosen ? Border.all(color: ring, width: 2.5) : null,
+          ),
+          child: DecoratedBox(
+            decoration: BoxDecoration(shape: BoxShape.circle, color: Color(colour | 0xFF000000)),
+            child: chosen ? Center(child: Icon(Icons.check_rounded, size: 19, color: tickOn(colour))) : null,
+          ),
         ),
       ),
     );

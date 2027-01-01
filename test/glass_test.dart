@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:paperdesk/platform/wheel.dart';
+import 'package:paperdesk/ui/glass/genie.dart';
 import 'package:paperdesk/ui/glass/glass.dart';
 import 'package:paperdesk/ui/glass/themes.dart';
 import 'package:paperdesk/ui/glass/glass_menu.dart';
@@ -29,9 +30,7 @@ void main() {
       'a black figure': Color(0xFF000000),
       'a highlight': Color(0xFFFFDC4D),
     };
-    for (final (name, look) in [
-      for (final t in AppTheme.all) ...[(t.name, t.look()), ('plain ${t.name}', t.look(less: true))],
-    ]) {
+    for (final (name, look) in [for (final t in AppTheme.all) (t.name, t.look)]) {
       for (final MapEntry(key: what, value: colour) in behind.entries) {
         test('on $name glass over $what', () {
           // A dark theme leaves photos as they are, and so white; the others tint all.
@@ -63,15 +62,11 @@ void main() {
       });
 
       test('in the chat of the $name theme', () {
-        final c = look.chatLook, light = c.glow?.colors.first;
+        final c = look.chatLook, light = c.glow.colors.first;
         // Nine tenths of it cover the paper, which is black or white there at worst.
         final behind = [const Color(0xFF000000), const Color(0xFFFFFFFF)];
         for (final ground in [
-          for (final own in [
-            look.chat.top,
-            look.chat.bottom,
-            if (light != null) Color.alphaBlend(light, look.chat.top),
-          ])
+          for (final own in [look.chat.top, look.chat.bottom, Color.alphaBlend(light, look.chat.top)])
             for (final b in behind) Color.lerp(b, own, 0.9)!,
         ]) {
           for (final ink in [c.ink, c.soft, c.link, c.error]) {
@@ -162,11 +157,14 @@ void main() {
   final less = ValueNotifier(false);
   setUp(() => less.value = false);
 
-  Widget app(Widget child, {PageMotion? motion, bool still = false}) => MaterialApp(
+  Widget app(Widget child, {PageMotion? motion}) => MaterialApp(
     theme: GlassLook.light.theme,
-    builder: (context, screen) => MediaQuery(
-      data: MediaQuery.of(context).copyWith(disableAnimations: still),
-      child: LessGlass(value: less, child: screen!),
+    builder: (context, screen) => ValueListenableBuilder(
+      valueListenable: less,
+      builder: (context, on, _) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(disableAnimations: on),
+        child: screen!,
+      ),
     ),
     home: Scaffold(
       body: motion == null ? child : GlassScope(motion: motion, child: child),
@@ -203,7 +201,7 @@ void main() {
     expect(plain(t), 0);
   });
 
-  testWidgets('less movement and glass: no blur, by the switch or as the device is set', (t) async {
+  testWidgets('no blur on a device that is set to less movement', (t) async {
     final glass = Glass(surface: GlassLook.light.bar, child: const Text('bar'));
     await t.pumpWidget(app(glass));
     less.value = true;
@@ -212,8 +210,6 @@ void main() {
     less.value = false;
     await t.pump();
     expect(blurs(t), isTrue);
-    await t.pumpWidget(app(glass, still: true));
-    expect(blurs(t), isFalse);
   });
 
   /// How large the menu is now, as a part of its full size.
@@ -276,7 +272,7 @@ void main() {
   });
 
   test('a row that only tells something can be read too', () {
-    for (final look in [GlassLook.light, GlassLook.plain]) {
+    for (final look in [for (final t in AppTheme.all) t.look]) {
       final style = look.theme.popupMenuTheme.labelTextStyle!;
       expect(style.resolve({WidgetState.disabled})!.color, look.menu.soft);
       expect(style.resolve({})!.color, look.menu.ink);
@@ -317,7 +313,15 @@ void main() {
     expect(find.text('Rename'), findsNothing);
   });
 
-  Widget beside({required bool floats, required void Function(StateSetter) setter, List<bool>? told}) {
+  /// What is on the panel; its ground is a piece of glass too.
+  final panel = find.byWidgetPredicate((w) => w is Glass && w.behind == Behind.drawn);
+
+  Widget beside({
+    required bool floats,
+    required void Function(StateSetter) setter,
+    List<bool>? told,
+    Rect? Function()? button,
+  }) {
     var open = false;
     return app(
       StatefulBuilder(
@@ -335,6 +339,7 @@ void main() {
               told?.add(o);
               open = o;
             }),
+            button: button,
             panel: const Center(child: Text('chat')),
             page: const SizedBox.expand(key: ValueKey('page')),
           );
@@ -343,7 +348,7 @@ void main() {
     );
   }
 
-  double left(WidgetTester t) => t.getTopLeft(find.byType(Glass)).dx;
+  double left(WidgetTester t) => t.getTopLeft(panel).dx;
   double page(WidgetTester t) => t.getSize(find.byKey(const ValueKey('page'))).width;
 
   /// The panel is there but has not moved yet: it is first drawn where it cannot be seen.
@@ -373,7 +378,7 @@ void main() {
     await t.pumpAndSettle();
     expect((left(t), told.length), (800 - 366 + 14, 0), reason: 'goes on to where it was going');
     expect(page(t), 800, reason: 'the page keeps its size');
-    final ground = t.widget<Glass>(find.byType(Glass)).surface;
+    final ground = t.widget<Glass>(find.byWidgetPredicate((w) => w is Glass && w.behind == Behind.ground)).surface;
     expect((ground.top.a, ground.bottom.a), (0.9, 0.9));
 
     await t.fling(find.text('chat'), const Offset(120, 0), 1500);
@@ -396,14 +401,18 @@ void main() {
       bool moves = true,
       List<bool>? told,
       VoidCallback? tapped,
+      ValueNotifier<(double, double?)>? size,
     }) => app(
-      ValueListenableBuilder(
-        valueListenable: spot,
-        builder: (context, at, _) => SidePanel(
+      ListenableBuilder(
+        listenable: Listenable.merge([spot, size]),
+        builder: (context, _) => SidePanel(
           open: true,
+          width: size?.value.$1 ?? 366,
+          high: size?.value.$2,
+          onSize: size == null ? null : (wide, high) => size.value = (wide, high ?? size.value.$2),
           floats: floats,
           onOpen: (o) => told?.add(o),
-          spot: at,
+          spot: spot.value,
           onSpot: moves ? (to) => spot.value = to : null,
           panel: Column(
             children: [
@@ -423,7 +432,7 @@ void main() {
         ),
       ),
     );
-    Rect glass(WidgetTester t) => t.getRect(find.byType(Glass));
+    Rect glass(WidgetTester t) => t.getRect(panel);
     Future<void> drag(WidgetTester t, String what, Offset by) async {
       await t.timedDrag(find.text(what), by, const Duration(milliseconds: 400), warnIfMissed: false);
       await t.pumpAndSettle();
@@ -461,6 +470,80 @@ void main() {
         ..physicalSize = const Size(1000, 300);
       await t.pumpAndSettle();
       expect(glass(t), const Rect.fromLTRB(14, 6, 366 - 12, 300 - 14), reason: 'as high as there is room');
+    });
+
+    testWidgets('its lower corners make it larger and smaller', (t) async {
+      final spot = ValueNotifier<Offset?>(null), size = ValueNotifier<(double, double?)>((366, null));
+      await t.pumpWidget(window(spot: spot, size: size));
+      final corner = glass(t);
+      Future<void> pull(Offset at, Offset by) async {
+        await t.timedDragFrom(at, by, const Duration(milliseconds: 300));
+        await t.pumpAndSettle();
+      }
+
+      // At the edge only its width is free.
+      await pull(corner.bottomLeft + const Offset(6, -6), const Offset(-80, -10));
+      expect(glass(t), Rect.fromLTRB(corner.left - 80, corner.top, corner.right, corner.bottom));
+      expect((size.value, spot.value), ((446, null), null));
+      await pull(glass(t).bottomLeft + const Offset(6, -6), const Offset(400, 0));
+      expect(glass(t).width, 320 - 26, reason: 'the least that the chat can do with');
+
+      // Pulled up it becomes a window, and then both corners are free.
+      await pull(glass(t).bottomLeft + const Offset(6, -6), const Offset(-60, -150));
+      expect(spot.value, const Offset(1, 0));
+      expect(glass(t), Rect.fromLTRB(corner.right - 354, corner.top, corner.right, corner.bottom - 150));
+      await drag(t, 'head', const Offset(-200, 50));
+      final window_ = glass(t);
+      expect(window_.size, const Size(354, 430));
+      await pull(window_.bottomRight - const Offset(6, 6), const Offset(50, 30));
+      expect(glass(t), Rect.fromLTRB(window_.left, window_.top, window_.right + 50, window_.bottom + 30));
+      await pull(glass(t).bottomRight - const Offset(6, 6), const Offset(900, 900));
+      expect(glass(t).bottomRight, const Offset(800 - 12, 600 - 14), reason: 'no further than the edges');
+      expect(size.value.$1, glass(t).width + 26);
+
+      // The same size again, wherever it is opened.
+      final there = glass(t);
+      await t.pumpWidget(const SizedBox());
+      await t.pumpWidget(window(spot: spot, size: size));
+      expect(glass(t), rectMoreOrLessEquals(there));
+    });
+
+    testWidgets('made larger by a corner that is still held, it takes touches on all of it', (t) async {
+      var taps = 0;
+      final spot = ValueNotifier<Offset?>(const Offset(0.1, 0.2)), size = ValueNotifier<(double, double?)>((366, 400));
+      await t.pumpWidget(window(spot: spot, size: size, tapped: () => taps++));
+      for (final right in [true, false]) {
+        final was = glass(t);
+        final finger = await t.startGesture(
+          right ? was.bottomRight - const Offset(6, 6) : was.bottomLeft + const Offset(6, -6),
+        );
+        for (var i = 0; i < 4; i++) {
+          await finger.moveBy(Offset(right ? 40 : -5, 10));
+          await t.pump();
+        }
+        final close = t.getCenter(find.byIcon(Icons.close));
+        expect(close.dx > was.right, right);
+        await t.tapAt(close, pointer: 7);
+        await t.pump();
+        expect(taps, right ? 1 : 2);
+        await finger.up();
+        await t.pumpAndSettle();
+      }
+    });
+
+    testWidgets('while it is carried nothing is laid out or built anew', (t) async {
+      await t.pumpWidget(window(spot: ValueNotifier(const Offset(0.5, 0.2)), size: ValueNotifier((366, 400))));
+      final there = glass(t), finger = await t.startGesture(t.getCenter(find.text('head')));
+      await finger.moveBy(const Offset(-30, 10));
+      await t.pump();
+      final before = t.renderObject(find.text('chat')) as RenderBox, at = t.getTopLeft(find.text('chat'));
+      await finger.moveBy(const Offset(-40, 30));
+      expect(before.debugNeedsLayout, isFalse);
+      await t.pump();
+      expect(t.getTopLeft(find.text('chat')) - at, const Offset(-40, 30));
+      await finger.up();
+      await t.pumpAndSettle();
+      expect(glass(t).size, there.size);
     });
 
     testWidgets('its buttons can still be pressed, its middle still throws it away', (t) async {
@@ -542,13 +625,53 @@ void main() {
     });
   });
 
+  test('on its way into a button the edge that is nearer goes ahead, and all of it ends there', () {
+    const from = Rect.fromLTRB(700, 60, 1100, 760), button = Rect.fromLTRB(1000, 8, 1040, 48);
+    Rect edges(double t) => MatrixUtils.transformRect(genie(from, button, t), from);
+    Offset at(double t, Offset p) => MatrixUtils.transformPoint(genie(from, button, t), p);
+    expect(edges(0), rectMoreOrLessEquals(from, epsilon: 1e-6));
+    expect(edges(1), rectMoreOrLessEquals(button, epsilon: 1e-6));
+    final wide = at(0.4, from.topRight).dx - at(0.4, from.topLeft).dx;
+    expect(wide, lessThan(0.6 * (at(0.4, from.bottomRight).dx - at(0.4, from.bottomLeft).dx)));
+    var last = from.bottom + 1;
+    for (var t = 0.0; t <= 1; t += 0.05) {
+      final y = at(t, from.bottomLeft).dy;
+      expect(y, lessThanOrEqualTo(last + 1e-6), reason: 'without going back');
+      last = y;
+      for (final v in genie(from, const Rect.fromLTWH(900, 400, 30, 20), t).storage) {
+        expect(v.isFinite, isTrue);
+      }
+    }
+  });
+
+  testWidgets('closed by its button it goes into that, and can be opened again on the way', (t) async {
+    late StateSetter turn;
+    const button = Rect.fromLTWH(600, 0, 40, 40);
+    await t.pumpWidget(beside(floats: true, setter: (s) => turn = s, button: () => button));
+    turn(() {});
+    await t.pumpAndSettle();
+    final there = t.getRect(panel);
+    turn(() {});
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 250));
+    final now = t.getRect(panel);
+    expect(now.width, lessThan(there.width * 0.7));
+    expect(now.left, greaterThan(300));
+    turn(() {});
+    await t.pumpAndSettle();
+    expect(t.getRect(panel), there);
+    turn(() {});
+    await t.pumpAndSettle();
+    expect(panel, findsNothing);
+  });
+
   testWidgets('a page that makes room does so in step with the panel', (t) async {
     late StateSetter turn;
     await t.pumpWidget(beside(floats: false, setter: (s) => turn = s));
     for (final there in [true, false]) {
       turn(() {});
       if (there) await prepared(t);
-      for (var i = 0; i < 60 && t.any(find.byType(Glass)); i++) {
+      for (var i = 0; i < 60 && t.any(panel); i++) {
         // The page does not follow where the panel swings a little beyond its place.
         expect(page(t), closeTo((left(t) - 14).clamp(800 - 366, 800), 0.01));
         await t.pump(const Duration(milliseconds: 16));
@@ -556,7 +679,7 @@ void main() {
       await t.pumpAndSettle();
       expect(page(t), there ? 800 - 366 : 800);
     }
-    expect(find.byType(Glass), findsNothing);
+    expect(panel, findsNothing);
   });
 
   testWidgets('with less movement a panel is there and gone at once, and nothing shows through', (t) async {
@@ -566,11 +689,11 @@ void main() {
     turn(() {});
     await t.pump();
     expect(left(t), 800 - 366 + 14);
-    expect(t.widget<Glass>(find.byType(Glass)).surface.top.a, 1);
+    expect(t.widget<Glass>(find.byWidgetPredicate((w) => w is Glass && w.behind == Behind.ground)).surface.top.a, 1);
     turn(() {});
     await t.pump();
     await t.pump();
-    expect(find.byType(Glass), findsNothing);
+    expect(panel, findsNothing);
   });
 
   testWidgets('a panel does not stay half-way, whatever comes between', (t) async {
@@ -591,14 +714,14 @@ void main() {
     await t.pumpAndSettle();
     await finger.up();
     await t.pumpAndSettle();
-    expect(find.byType(Glass), findsNothing);
+    expect(panel, findsNothing);
 
     // Opened and closed again before it has begun to move.
     turn(() {});
     await t.pump();
     turn(() {});
     await t.pumpAndSettle();
-    expect(find.byType(Glass), findsNothing);
+    expect(panel, findsNothing);
 
     // The screen is turned in the same moment: nothing slides over the new one.
     turn(() {});
@@ -610,7 +733,7 @@ void main() {
     turn(() {});
     await t.pump();
     await t.pump();
-    expect(find.byType(Glass), findsNothing);
+    expect(panel, findsNothing);
   });
 
   testWidgets('the tool bar shrinks to the tool in use and comes back', (t) async {
@@ -633,18 +756,18 @@ void main() {
         ),
       ),
     );
-    await t.tap(find.byTooltip('Read tool'));
+    await t.tap(find.text('Read'));
     expect(used, ['Read']);
     expect(find.text('12 / 17'), findsOneWidget);
     motion
       ..scrolled(0)
       ..scrolled(200);
     await t.pumpAndSettle(const Duration(milliseconds: 20));
-    expect(find.byTooltip('Read tool'), findsNothing);
+    expect(find.text('Read'), findsNothing);
     expect(find.text('Pen'), findsOneWidget);
     await t.tap(find.text('Pen'));
     await t.pumpAndSettle();
-    expect(find.byTooltip('Read tool'), findsOneWidget);
+    expect(find.text('Read'), findsOneWidget);
   });
 
   test('both pieces of the tool bar have their full size at the end of the way', () {

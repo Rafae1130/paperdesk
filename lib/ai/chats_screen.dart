@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart' hide Ink;
 
 import '../app_services.dart';
 import '../core/store.dart';
+import '../ui/field_rim.dart';
 import '../ui/glass/chat_pane.dart';
 import '../ui/glass/glass.dart';
 import '../ui/glass/library_parts.dart';
@@ -64,6 +65,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
     appBar: GlassTopBar(
       titleSpacing: 0,
       title: TextField(
+        cursorOpacityAnimates: cursorFades,
         decoration: const InputDecoration(
           hintText: 'Search chats of papers and folders',
           prefixIcon: Icon(Icons.search),

@@ -211,11 +211,11 @@ class PdfObject {
 
 /// A page as the one who adds annotations needs it.
 class PdfPagePlace {
-  const PdfPagePlace(this.ref, this.left, this.bottom, this.turns);
+  const PdfPagePlace(this.ref, this.left, this.bottom, this.wide, this.high, this.turns);
   final PdfRef ref;
 
-  /// The corner of the visible page, from where marks are counted.
-  final double left, bottom;
+  /// The corner of the visible page, from where marks are counted, and its size as it is stored, not as it is shown turned.
+  final double left, bottom, wide, high;
   final int turns;
 }
 
@@ -465,11 +465,15 @@ class PdfFile {
         }
         final media = await _box(has['MediaBox']) ?? const [0, 0, 612, 792], crop = await _box(has['CropBox']);
         final turn = await resolve(has['Rotate']);
+        final left = crop == null ? media[0] : math.max(crop[0], media[0]);
+        final bottom = crop == null ? media[1] : math.max(crop[1], media[1]);
         out.add(
           PdfPagePlace(
             (number: ref.number, gen: o!.gen),
-            crop == null ? media[0] : math.max(crop[0], media[0]),
-            crop == null ? media[1] : math.max(crop[1], media[1]),
+            left.toDouble(),
+            bottom.toDouble(),
+            (crop == null ? media[2] : math.min(crop[2], media[2])).toDouble() - left,
+            (crop == null ? media[3] : math.min(crop[3], media[3])).toDouble() - bottom,
             turn is num ? (turn ~/ 90) % 4 : 0,
           ),
         );

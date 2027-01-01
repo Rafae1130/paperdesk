@@ -29,6 +29,7 @@ class SyncSchedule {
   static const _whileActive = Duration(seconds: 5);
   static const _whileIdle = Duration(minutes: 1);
   static const _pause = Duration(milliseconds: 700);
+  static const _whileExpecting = Duration(seconds: 1);
 
   /// Starts; also after signing in again.
   void begin(SyncEngine engine) {
@@ -50,7 +51,20 @@ class SyncSchedule {
     if (wasIdle) now();
   }
 
-  bool get _idle => DateTime.now().difference(_active) > const Duration(minutes: 3);
+  /// Whether another device may look for this one, which it can only hear from the cloud: then an open paper that nobody touches for a
+  /// while counts as in use.
+  bool Function() awaited = () => false;
+
+  bool get _idle =>
+      DateTime.now().difference(_active) > (awaited() ? const Duration(hours: 1) : const Duration(minutes: 3));
+
+  DateTime? _expecting;
+
+  /// Another device is about to answer through the cloud: for a moment it is asked every second.
+  void hurry() {
+    _expecting = DateTime.now().add(const Duration(seconds: 20));
+    if (_engine != null && _failures == 0 && !_running) _plan(_whileExpecting);
+  }
 
   /// Shortly after an edit, so a burst of edits goes up together.
   void soon() {
@@ -134,7 +148,13 @@ class SyncSchedule {
     } else if (problem == null && (_store.folders.pending || _store.docs().any((d) => d.canSend))) {
       soon();
     } else {
-      _plan(_idle ? _whileIdle : _whileActive);
+      _plan(
+        _expecting?.isAfter(DateTime.now()) ?? false
+            ? _whileExpecting
+            : _idle
+            ? _whileIdle
+            : _whileActive,
+      );
     }
   }
 

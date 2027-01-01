@@ -1,34 +1,55 @@
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart' hide Ink;
 
 import '../core/annotation.dart';
 import '../core/store.dart';
+import '../core/words.dart';
+import 'message.dart';
 import 'page_map.dart';
 import 'reader_controller.dart';
+import 'write_window.dart' if (dart.library.js_interop) 'web/write_window.dart';
 
 // Notes and text over the page: the same in the installed apps and in the web version.
 
-/// Asks for the words of a new note or text, and puts it at [at] on the page. [map] is the page as it is now: opening the keyboard can
-/// resize the page while the dialog is up.
-Future<void> writeMark(BuildContext context, ReaderController reader, PageMap map, Offset at) async {
+/// For a tap at [at] on the page with the tool for notes or the one for text. On [there], a note or text that lies at that place, it opens
+/// that one; anywhere else it asks for the words of a new one. Either way the mark is chosen afterwards and can be moved, and the tool is
+/// put away: with it still in the hand, the next tap on the same note would make another, empty one. [map] is the page as it is now:
+/// opening the keyboard can resize the page while the window is up.
+Future<void> writeMark(
+  BuildContext context,
+  ReaderController reader,
+  PageMap map,
+  Offset at, {
+  required Annotation? there,
+  required bool Function(Annotation a) isLow,
+}) async {
+  void choose(Annotation a) => reader
+    ..tool = Tool.browse
+    ..selectionLow = isLow(a)
+    ..select(a);
+  if (there is Note || there is TextBox) {
+    choose(there!);
+    return rewriteMark(context, reader, map, there);
+  }
   final note = reader.tool == Tool.note;
   final text = await editText(context, title: note ? 'Note' : 'Text', action: 'Add');
   if (text == null || text.isEmpty) return;
   final id = Store.newId();
-  reader.add(
-    note
-        ? map.noteAt(at, id: id, text: text)
-        : TextBox(
-            id: id,
-            page: map.page.pageNumber,
-            color: reader.inkColour,
-            text: text,
-            fontSize: 12,
-            box: map.boxFor(at, text, 12),
-          ),
-  );
+  final mark = note
+      ? map.noteAt(at, id: id, text: text)
+      : TextBox(
+          id: id,
+          page: map.page.pageNumber,
+          color: reader.inkColour,
+          text: text,
+          fontSize: 12,
+          box: map.boxFor(at, text, 12),
+        );
+  reader.add(mark);
+  choose(mark);
 }
 
-/// Asks for other words for [a]; without any it goes away. Only notes and text have words of their own.
+/// Shows the words of [a], to read, change or delete. Only notes and text have words of their own.
 Future<void> rewriteMark(BuildContext context, ReaderController reader, PageMap map, Annotation a) async {
   final (title, old) = switch (a) {
     Note(:final text) => ('Note', text),
@@ -36,70 +57,53 @@ Future<void> rewriteMark(BuildContext context, ReaderController reader, PageMap 
     Highlight() || Ink() => (null, ''),
   };
   if (title == null) return;
-  final text = await editText(context, title: title, action: 'Save', initial: old);
+  // A note is often only read: then a tablet's keyboard would be in the way.
+  final touch = const {TargetPlatform.iOS, TargetPlatform.android}.contains(defaultTargetPlatform);
+  final text = await editText(
+    context,
+    title: title,
+    action: 'Save',
+    initial: old,
+    delete: true,
+    write: a is! Note || !touch,
+  );
   if (text == null || text == old) return;
-  if (text.isEmpty) return reader.remove([a]);
-  reader.update(switch (a) {
-    Note() => a.withText(text),
-    TextBox() => a.withText(text, map.boxFor(map.viewRect(a.box).topLeft, text, a.fontSize)),
-    Highlight() || Ink() => a,
+  // While the window was open another device may have moved it, or given it another colour or other words.
+  final now = reader.current(a);
+  final theirs = switch (now) {
+    Note(:final text) || TextBox(:final text) => text,
+    _ => old,
+  };
+  if (text.isEmpty) {
+    if (now == null) return;
+    if (theirs == old) return reader.remove([now]);
+    if (context.mounted) ScaffoldMessenger.of(context).say('Not deleted: another device has just changed it.');
+    return;
+  }
+  // Nobody's words are lost: not theirs, and not those just written if the mark was deleted there.
+  final words = theirs == old || theirs == text ? text : bothWords(text, theirs, known: old);
+  reader.update(switch (now ?? a) {
+    final Note n => n.withText(words),
+    final TextBox b => b.withText(words, map.boxFor(map.viewRect(b.box).topLeft, words, b.fontSize)),
+    final other => other,
   });
 }
 
-/// Null when cancelled.
+/// Null when cancelled. [write]: the cursor is in the field from the start.
 Future<String?> editText(
   BuildContext context, {
   required String title,
   required String action,
   String initial = '',
   bool multiline = true,
-}) => showDialog<String>(
-  context: context,
-  builder: (_) => _TextDialog(title: title, action: action, initial: initial, multiline: multiline),
+  bool delete = false,
+  bool write = true,
+}) => askForWords(
+  context,
+  title: title,
+  action: action,
+  initial: initial,
+  multiline: multiline,
+  delete: delete,
+  write: write,
 );
-
-class _TextDialog extends StatefulWidget {
-  const _TextDialog({required this.title, required this.action, required this.initial, required this.multiline});
-  final String title, action, initial;
-  final bool multiline;
-  @override
-  State<_TextDialog> createState() => _TextDialogState();
-}
-
-class _TextDialogState extends State<_TextDialog> {
-  late final _field = TextEditingController(text: widget.initial);
-
-  @override
-  void dispose() {
-    _field.dispose();
-    super.dispose();
-  }
-
-  void _done() => Navigator.pop(context, _field.text.trim());
-
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: _field,
-    // A tap beside it must not throw away what was typed. "Cancel" still does.
-    builder: (context, child) => PopScope(canPop: _field.text.trim() == widget.initial.trim(), child: child!),
-    child: _dialog(context),
-  );
-
-  Widget _dialog(BuildContext context) => AlertDialog(
-    title: Text(widget.title),
-    content: SizedBox(
-      width: 380,
-      child: TextField(
-        controller: _field,
-        autofocus: true,
-        minLines: 1,
-        maxLines: widget.multiline ? 8 : 1,
-        onSubmitted: widget.multiline ? null : (_) => _done(),
-      ),
-    ),
-    actions: [
-      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-      FilledButton(onPressed: _done, child: Text(widget.action)),
-    ],
-  );
-}

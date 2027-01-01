@@ -67,21 +67,11 @@ class GlassScope extends InheritedWidget {
       context.dependOnInheritedWidgetOfExactType<GlassScope>()?.motion.moving ?? _still;
   static final _still = ValueNotifier(false);
 
-  /// No blur, and movements only fade: by the app's own switch, or because the device is set so.
-  static bool lessOf(BuildContext context) =>
-      (context.dependOnInheritedWidgetOfExactType<LessGlass>()?.notifier?.value ?? false) ||
-      (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
+  /// No blur, and movements only fade, because the device is set so.
+  static bool lessOf(BuildContext context) => MediaQuery.maybeDisableAnimationsOf(context) ?? false;
 
   @override
   bool updateShouldNotify(GlassScope old) => motion != old.motion;
-}
-
-/// The switch "Less movement and glass", above the whole app.
-class LessGlass extends InheritedNotifier<ValueNotifier<bool>> {
-  const LessGlass({super.key, required ValueNotifier<bool> value, required super.child}) : super(notifier: value);
-
-  static ValueNotifier<bool>? of(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<LessGlass>()?.notifier;
 }
 
 /// Glass over a list stays plain while that list scrolls.

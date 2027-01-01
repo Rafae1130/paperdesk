@@ -6,15 +6,10 @@ import 'glass_menu.dart';
 
 /// One choice of colours for the whole app and the pages in it.
 class AppTheme {
-  AppTheme._(this.id, this.name, this._look);
+  const AppTheme._(this.id, this.name, this.look);
   final String id, name;
-  final GlassLook Function(bool less) _look;
-
-  late final _clear = _look(false), _plain = _look(true);
-
-  /// [less]: for "Less movement and glass".
-  GlassLook look({bool less = false}) => less ? _plain : _clear;
-  PageColours get page => _clear.page;
+  final GlassLook look;
+  PageColours get page => look.page;
 
   static AppTheme of(String? id) => all.firstWhere((t) => t.id == id, orElse: () => all.first);
 
@@ -30,13 +25,12 @@ class AppTheme {
   }) => AppTheme._(
     id,
     name,
-    (less) => GlassLook.tinted(
+    GlassLook.tinted(
       page: PageColours(paper: Color(paper), ink: Color(ink)),
       ink: Color(ink),
       soft: Color(soft),
       accent: Color(accent),
       desk: [Color(ground), Color(groundTo)],
-      less: less,
     ),
   );
 
@@ -51,17 +45,16 @@ class AppTheme {
   }) => AppTheme._(
     id,
     name,
-    (less) => GlassLook.night(
+    GlassLook.night(
       page: PageColours(paper: Color(paper), ink: Color(ink), dark: true),
       glass: Color(glass),
       desk: [Color(ground), Color(groundTo)],
-      less: less,
     ),
   );
 
   /// The first one is what the app looks like until another is chosen.
   static final all = [
-    AppTheme._('glass', 'Glass', (less) => less ? GlassLook.plain : GlassLook.light),
+    const AppTheme._('glass', 'Glass', GlassLook.light),
     _light(
       'white',
       'White',
@@ -136,9 +129,6 @@ class AppTheme {
 /// The choice, above the whole app.
 class ThemeChoice extends InheritedNotifier<ValueNotifier<String>> {
   const ThemeChoice({super.key, required ValueNotifier<String> value, required super.child}) : super(notifier: value);
-
-  static ValueNotifier<String>? of(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<ThemeChoice>()?.notifier;
 }
 
 /// A little of a theme's page, with a letter on it.
@@ -158,7 +148,7 @@ class ThemeSample extends StatelessWidget {
       decoration: BoxDecoration(
         shape: BoxShape.circle,
         color: page.paper,
-        gradient: page.isNatural ? theme.look().ground : null,
+        gradient: page.isNatural ? theme.look.ground : null,
         border: Border.all(
           color: chosen ? look.ink : look.ink.withAlpha(60),
           width: chosen ? 2.5 : 1,
@@ -173,70 +163,45 @@ class ThemeSample extends StatelessWidget {
   }
 }
 
-/// All themes in a row, for the panel with the folders.
-class ThemeRow extends StatelessWidget {
-  const ThemeRow({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    final choice = ThemeChoice.of(context);
-    if (choice == null) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 4, 14, 2),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          for (final t in AppTheme.all)
-            Semantics(
-              button: true,
-              selected: t.id == choice.value,
-              label: 'Theme ${t.name}',
-              excludeSemantics: true,
-              child: Tooltip(
-                message: t.name,
-                child: InkResponse(
-                  radius: 20,
-                  onTap: () => choice.value = t.id,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: ThemeSample(t, chosen: t.id == choice.value, size: 25),
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
+/// Opens the menu with all themes beside what [context] belongs to. [behind]: what the menu lies over.
+Future<void> chooseTheme(BuildContext context, {Behind behind = Behind.app}) async {
+  final choice = context.getInheritedWidgetOfExactType<ThemeChoice>()?.notifier;
+  final box = context.findRenderObject()! as RenderBox;
+  final overlay = Navigator.of(context).overlay!.context.findRenderObject();
+  final id = await showGlassMenu<String>(
+    context,
+    from: box.localToGlobal(Offset.zero, ancestor: overlay) & box.size,
+    behind: behind,
+    items: [
+      for (final t in AppTheme.all)
+        PopupMenuItem(
+          value: t.id,
+          child: Row(
+            children: [
+              ThemeSample(t, chosen: t.id == choice?.value),
+              const SizedBox(width: 14),
+              Expanded(child: Text(t.name)),
+              if (t.id == choice?.value) const Icon(Icons.check, size: 20),
+            ],
+          ),
+        ),
+    ],
+  );
+  if (id != null) choice?.value = id;
 }
 
-/// The same choice while a paper is open.
+/// For the bars of the library and of a paper.
 class ThemeButton extends StatelessWidget {
-  const ThemeButton({super.key});
+  const ThemeButton({super.key, this.behind = Behind.app});
+  final Behind behind;
+
+  /// The bar of a paper has room for it in a window so wide.
+  static const room = 560.0;
 
   @override
-  Widget build(BuildContext context) {
-    final choice = ThemeChoice.of(context);
-    if (choice == null) return const SizedBox.shrink();
-    return GlassMenuButton<String>(
-      tooltip: 'Theme',
-      icon: const Icon(Icons.palette_outlined),
-      behind: Behind.pages,
-      onSelected: (id) => choice.value = id,
-      itemBuilder: (_) => [
-        for (final t in AppTheme.all)
-          PopupMenuItem(
-            value: t.id,
-            child: Row(
-              children: [
-                ThemeSample(t, chosen: t.id == choice.value),
-                const SizedBox(width: 14),
-                Expanded(child: Text(t.name)),
-                if (t.id == choice.value) const Icon(Icons.check, size: 20),
-              ],
-            ),
-          ),
-      ],
-    );
-  }
+  Widget build(BuildContext context) => IconButton(
+    tooltip: 'Theme',
+    icon: const Icon(Icons.palette_outlined),
+    onPressed: () => chooseTheme(context, behind: behind),
+  );
 }

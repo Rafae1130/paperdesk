@@ -38,6 +38,9 @@ class WebPages extends StatelessWidget {
   Widget build(BuildContext context) => const SizedBox.shrink();
 }
 
+/// An installed app is told of every pointer that leaves.
+void watchHover() {}
+
 /// The library's own hints do no harm there.
 class HintArea extends StatelessWidget {
   const HintArea({super.key, required this.child});

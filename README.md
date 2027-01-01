@@ -5,6 +5,7 @@ Paperdesk is an app for reading, marking up and organising PDFs such as research
 - **Marks:** highlighter, pen, notes, text on the page and an eraser, with undo and redo.
 - **Library:** folders and subfolders, and a sign beside each paper that shows whether it is synced.
 - **Sync:** your marks travel between your devices within seconds. The PDF in your Drive gets the marks too, so any other PDF program shows them.
+- **Live:** two devices that have the same paper open on the same network connect by themselves, and a stroke shows on the other one in about a tenth of a second or less. The button with the two screens lists the devices that were found.
 - **Offline:** everything works without a connection and is synced later.
 - **Chat:** ask GPT or Claude about a passage, a paper or a whole folder, using a subscription you already have.
 - **Paper search:** look for papers by topic and download the free ones straight into a folder.
@@ -27,7 +28,7 @@ There is an Android version as well (`flutter build apk --release`). It needs a 
 - **GPT** works on every device. Open the chat beside a paper and sign in with your ChatGPT account. It was tried with a Plus plan.
 - **Claude** works on Windows and Linux. It needs the [Claude Code](https://claude.com/claude-code) program on the same computer, signed in with your Claude subscription.
 
-Two buttons under the question choose the model and how long it thinks. The chat opens at the right edge; drag it by its upper end to move it anywhere.
+Two buttons under the question choose the model and how long it thinks. The chat opens at the right edge; drag it by its upper end to move it anywhere, and by a lower corner to change its size.
 
 Nothing is sent to an AI until you ask a question. Papers and folders can be marked "Never send to an AI".
 

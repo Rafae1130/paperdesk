@@ -1,10 +1,14 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart' show IconData, VoidCallback;
+import 'package:flutter/widgets.dart' show Color, IconData, VoidCallback;
 
 import '../core/annotation.dart';
 
 /// Letters [from] to [to], the last one not included, of a page's text.
 typedef Words = ({int page, int from, int to});
+
+/// For a tick on a colour, so that it can be seen.
+Color tickOn(int colour) =>
+    Color(colour | 0xFF000000).computeLuminance() > 0.45 ? const Color(0xFF000000) : const Color(0xFFFFFFFF);
 
 typedef BarAction = ({IconData icon, String label, VoidCallback onTap});
 
@@ -52,18 +56,27 @@ class PagesControl extends ChangeNotifier {
   List<Words> _words = const [];
   set words(List<Words> w) {
     if (listEquals(w, _words)) return;
+    _left = w.isEmpty ? _words : const [];
+    _since.reset();
     _words = w;
     notifyListeners();
+  }
+
+  /// Those that were selected until a moment ago: on a tablet a touch outside the pages ends the selection, also one on the button that
+  /// wants to take it.
+  List<Words> get wordsJustNow => _words.isEmpty && _since.elapsedMilliseconds < 1200 ? _left : _words;
+  List<Words> _left = const [];
+  final _since = Stopwatch()..start();
+
+  void forgetWords() {
+    words = const [];
+    _left = const [];
   }
 
   // For the chat.
 
   /// Goes to a passage and marks it for a few seconds.
   void Function(int page, List<Box> lines)? showPassage;
-
-  /// Lets the user draw a box on a page; null if that was given up. [stopPicking] ends it.
-  Future<({int page, Box box})?> Function()? pickArea;
-  void Function()? stopPicking;
 
   /// Something lies over all of the pages, so they take no touches.
   bool covered = false;

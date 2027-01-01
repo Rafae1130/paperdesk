@@ -3,8 +3,9 @@ library;
 
 import 'fingerprint.dart';
 
-/// [folders]: one device's file about all folders, see folders.dart. Earlier versions do not see it.
-enum RemoteKind { pdf, notes, folders }
+/// [folders]: one device's file about all folders, see folders.dart. [live]: how to reach a device, see live_papers.dart. Earlier
+/// versions do not see these.
+enum RemoteKind { pdf, notes, folders, live }
 
 class RemoteFile {
   const RemoteFile({
@@ -106,8 +107,9 @@ abstract interface class Remote {
   Future<RemoteFile> createPdf(String id, String name, String path);
   Future<RemoteFile> createNotes(String id, String pdfId, String device, List<int> bytes);
   Future<RemoteFile> createFolders(String id, String device, List<int> bytes);
+  Future<RemoteFile> createLive(String id, String device, List<int> bytes);
 
-  /// New contents for a file made by [createNotes] or [createFolders].
+  /// New contents for a file made by [createNotes], [createFolders] or [createLive].
   Future<RemoteFile> updateNotes(String id, List<int> bytes);
   Future<RemoteFile> setMeta(String id, {String? name, bool? trashed});
   Future<List<int>> readNotes(String id);

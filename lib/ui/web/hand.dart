@@ -8,8 +8,8 @@ import 'package:web/web.dart' as web;
 
 import '../../core/annotation.dart';
 import '../reader_controller.dart';
-import '../stroke.dart';
 import 'drawing.dart';
+import 'hover_end.dart';
 import 'mark_drag.dart';
 import 'page_stack.dart';
 import 'pinch.dart';
@@ -36,6 +36,7 @@ class Hand {
         f(e);
       }).toJS,
     );
+    stack.scroller.addEventListener('pointerenter', hoverEnded.toJS);
     on('pointerdown', _down);
     on('pointermove', _move);
     on('pointerup', _up);
@@ -59,7 +60,7 @@ class Hand {
   final ReaderController reader;
   final TimingBox times;
   final void Function() onTouched;
-  final void Function(Sheet sheet, Offset at) onPlace;
+  final void Function(Sheet sheet, Offset at, Annotation? there, bool Function(Annotation a) isLow) onPlace;
   final void Function(Annotation a) onEdit;
 
   late final _drawing = Drawing(stack, reader, onOver: toolChanged);
@@ -73,7 +74,10 @@ class Hand {
   /// Call for a sheet that is new.
   void placeGrip(Sheet s) => _drag.placeGrip(s);
 
-  late final JSExportedDartFunction _saveNow = ((web.Event _) => _drawing.save()).toJS;
+  late final JSExportedDartFunction _saveNow = ((web.Event _) {
+    _settle(); // a stroke that stopped a glide may still be waiting
+    _drawing.save();
+  }).toJS;
 
   void close() {
     _settle();
@@ -140,8 +144,22 @@ class Hand {
     }
   }
 
+  /// Some may have been lifted unheard: the browser tells it to the element on which the touch began, and that can be gone by then.
+  void _forgetLifted(web.TouchEvent e) {
+    final here = {for (final t in _each(e.touches)) t.identifier};
+    final before = _fingers.length;
+    _fingers.removeWhere((id, _) => !here.contains(id));
+    _resting.removeWhere((id) => !here.contains(id));
+    if (_stylus != null && !here.contains(_stylus)) {
+      _stylus = null;
+      if (_byTouch) _finish();
+    }
+    if (_pinch.on && _fingers.length != before) _pinch.begin(_fingers.values);
+  }
+
   void _touched(web.TouchEvent e) {
     e.stopPropagation();
+    _forgetLifted(e);
     var newFinger = false;
     for (final t in _each(e.changedTouches)) {
       if (_isPen(t)) {
@@ -175,15 +193,7 @@ class Hand {
 
   void _lifted(web.TouchEvent e) {
     e.stopPropagation();
-    final here = {for (final t in _each(e.touches)) t.identifier};
-    final before = _fingers.length;
-    _fingers.removeWhere((id, _) => !here.contains(id));
-    _resting.removeWhere((id) => !here.contains(id));
-    if (_stylus != null && !here.contains(_stylus)) {
-      _stylus = null;
-      if (_byTouch) _finish();
-    }
-    if (_pinch.on && _fingers.length != before) _pinch.begin(_fingers.values);
+    _forgetLifted(e);
     if (_fingers.isEmpty && _resting.isEmpty && _by == null) stack.release();
   }
 
@@ -267,7 +277,7 @@ class Hand {
 
     if (reader.tool.draws || _active != null && _tool.draws) {
       if (_active != null && !(kind == 'pen' && _by != 'pen')) return;
-      if (kind == 'touch' && (ReaderController.stylusSeen || _fingers.isNotEmpty)) return;
+      if (kind == 'touch' && (ReaderController.stylusSeen && !_tool.asks || _fingers.isNotEmpty)) return;
       if (kind == 'pen') _penComes(e);
       _settle();
       e.preventDefault(); // no text selection, no dragging
@@ -418,7 +428,7 @@ class Hand {
 
   void _tap((Sheet, Offset)? on) {
     if (marking) {
-      if (on != null) onPlace(on.$1, on.$2);
+      if (on != null) onPlace(on.$1, on.$2, _hit(on.$1, on.$2), (a) => _isLow(on.$1, a));
       return;
     }
     reader.tap(on == null ? null : _hit(on.$1, on.$2), isLow: (a) => _isLow(on!.$1, a), edit: onEdit);

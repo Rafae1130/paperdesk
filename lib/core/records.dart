@@ -8,12 +8,17 @@ library;
 import 'dart:math' as math;
 
 class Rec {
-  const Rec(this.id, this.clock, this.data);
+  const Rec(this.id, this.clock, this.data, {this.seen});
 
   factory Rec.fromJson(Map<String, Object?> j) {
     final clock = j['c']! as String;
     if (!_clockShape.hasMatch(clock)) throw FormatException('Bad clock', clock);
-    return Rec(j['id']! as String, clock, (j['d'] as Map?)?.cast<String, Object?>());
+    return Rec(
+      j['id']! as String,
+      clock,
+      (j['d'] as Map?)?.cast<String, Object?>(),
+      seen: (j['s'] as Map?)?.cast<String, String>(),
+    );
   }
 
   final String id;
@@ -24,10 +29,18 @@ class Rec {
   /// Null once deleted. The record itself stays, so a deletion also wins over older edits.
   final Map<String, Object?>? data;
 
-  bool get deleted => data == null;
-  String get author => clock.substring(HlcClock.prefixLength + 1);
+  /// Only for marks with words: which versions of other devices this one was written in the knowledge of (words.dart).
+  final Map<String, String>? seen;
 
-  Map<String, Object?> toJson() => {'id': id, 'c': clock, 'd': data};
+  bool get deleted => data == null;
+  String get author => authorOf(clock);
+
+  /// The first part of the clock: when it was written.
+  String get time => timeOf(clock);
+  static String timeOf(String clock) => clock.substring(0, HlcClock.prefixLength);
+  static String authorOf(String clock) => clock.substring(HlcClock.prefixLength + 1);
+
+  Map<String, Object?> toJson() => {'id': id, 'c': clock, 'd': data, 's': ?seen};
 }
 
 final _clockShape = RegExp(r'^\d{13}-\d{6}-.+$');

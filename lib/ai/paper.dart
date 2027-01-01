@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' show ImageByteFormat, Rect;
 
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:pdfrx/pdfrx.dart';
 
 import '../core/annotation.dart';
@@ -14,6 +15,9 @@ import 'quotes.dart';
 
 /// Where a passage stands.
 typedef Place = ({int page, List<Box> lines});
+
+/// What of a paper's text goes along with a question: all of it, as many pages as fit, or nothing as it is a scan.
+enum TextSent { all, some, none }
 
 /// The paper that is open in the reader, as the chat uses it: its text, pictures of its figures, and where a passage stands.
 class OpenPaper {
@@ -29,7 +33,9 @@ class OpenPaper {
   String? get base => store.doc(doc)?.base?.md5;
 
   /// The page that is being read.
-  int page = 1;
+  int get page => pageNow.value;
+  set page(int n) => pageNow.value = n;
+  final pageNow = ValueNotifier(1);
 
   final _texts = <int, Future<String>>{};
 
@@ -37,8 +43,44 @@ class OpenPaper {
   Future<String> textOf(int page) =>
       _texts[page] ??= pages[page - 1].loadStructuredText().then((t) => cleanPage(t.fullText));
 
+  /// Null until it is known.
+  final sent = ValueNotifier<TextSent?>(null);
+  TextSent _sentOf(List<String> texts) => isScan(texts)
+      ? TextSent.none
+      : texts.fold(0, (n, t) => n + t.length + 20) <= mostLetters
+      ? TextSent.all
+      : TextSent.some;
+
+  /// Finds out [sent] before the first question. A long book is only read for a question, as that takes long beside the pen; until then it
+  /// is not promised that all of its text goes along, or that none does.
+  Future<void> measure() async {
+    if (sent.value != null) return;
+    if (pages.length > 60 && (base == null || store.aiText(base!) == null)) {
+      sent.value = TextSent.some;
+      return;
+    }
+    try {
+      await texts();
+    } catch (_) {
+      // Then it is found out with the first question.
+    }
+  }
+
+  /// The PDF is about to be closed. What a closed one says of its text is not kept.
+  void close() => _closed = true;
+  bool _closed = false;
+
+  Future<List<String>>? _all;
+
   /// Page after page, with room in between for the pen and the finger.
-  Future<List<String>> texts() async {
+  Future<List<String>> texts() => _all ??= _readTexts()
+      .then((all) {
+        if (!_closed) sent.value = _sentOf(all);
+        return all;
+      })
+      .whenComplete(() => _all = null);
+
+  Future<List<String>> _readTexts() async {
     final md5 = base;
     if (md5 != null) {
       final cached = store.aiText(md5);
@@ -47,6 +89,7 @@ class OpenPaper {
     final out = <String>[];
     var whole = true;
     for (var n = 1; n <= pages.length; n++) {
+      if (_closed) throw StateError('The paper was closed');
       String text;
       try {
         text = await textOf(n);
@@ -57,7 +100,7 @@ class OpenPaper {
       out.add(text);
       await Future<void>.delayed(Duration.zero);
     }
-    if (md5 != null && whole) store.cacheAiText(md5, out);
+    if (md5 != null && whole && !_closed) store.cacheAiText(md5, out);
     return out;
   }
 
@@ -94,11 +137,11 @@ class OpenPaper {
   }
 
   /// An area of a page as PNG, as sharp as is useful for small print.
-  Future<Uint8List> picture(Figure f) async {
+  Future<Uint8List> picture(Figure f, {double longest = 1600}) async {
     final page = pages[f.page - 1], r = PageMap.points(page).viewRect(f.box);
     final on = r.intersect(Rect.fromLTWH(0, 0, page.width, page.height));
     if (on.width < 1 || on.height < 1) throw StateError('Not on the page');
-    final k = math.min(3.0, 1600 / math.max(on.width, on.height));
+    final k = math.min(3.0, longest / math.max(on.width, on.height));
     final image = await page.render(
       x: (on.left * k).round(),
       y: (on.top * k).round(),
@@ -122,6 +165,6 @@ class OpenPaper {
   /// The whole of a page, for scans.
   Figure whole(int page) {
     final map = PageMap.points(pages[page - 1]);
-    return Figure(page, map.pageBox(Rect.fromLTWH(0, 0, map.size.width, map.size.height)));
+    return Figure(page, map.pageBox(Rect.fromLTWH(0, 0, map.size.width, map.size.height)), whole: true);
   }
 }

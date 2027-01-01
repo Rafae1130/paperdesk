@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../core/store.dart';
 import '../ui/glass/glass_look.dart';
+import '../ui/glass/springy.dart';
 import '../ui/field_rim.dart';
 import '../ui/mark_text.dart' show editText;
 import '../ui/message.dart';
@@ -21,6 +22,7 @@ import 'folder_ref.dart';
 import 'gpt.dart';
 import 'gpt_sign_in.dart';
 import 'paper.dart';
+import 'part_choices.dart';
 import 'quotes.dart';
 
 /// What the reader and the panel tell each other.
@@ -111,6 +113,11 @@ class ChatDesk extends ChangeNotifier {
     _keepSoon();
   }
 
+  void takePaper(bool on) {
+    update(() => whole = on);
+    _keepSoon();
+  }
+
   // The question that is being written is never lost.
 
   Timer? _keeper;
@@ -124,7 +131,7 @@ class ChatDesk extends ChangeNotifier {
     _keeper = null;
     chats.setDraft(
       doc,
-      field.text.trim().isEmpty && parts.isEmpty
+      field.text.trim().isEmpty && parts.isEmpty && whole
           ? null
           : jsonEncode({
               't': field.text,
@@ -163,7 +170,8 @@ class ChatPanel extends StatefulWidget {
     this.goTo,
     this.onWords,
     this.onFigure,
-    this.picking = false,
+    this.marksWords = false,
+    this.marksFigure = false,
     this.onKeep,
   });
 
@@ -174,12 +182,12 @@ class ChatPanel extends StatefulWidget {
   final VoidCallback onClose;
   final GoTo? goTo;
 
-  /// Takes the words that are selected on the page; null if there are none.
+  /// Takes the words that are selected on the page, or lets the user mark some; [marksWords] while that goes on.
   final VoidCallback? onWords;
 
-  /// Begins or ends marking an area on the page; [picking] while that goes on.
+  /// Begins or ends marking an area on the page; [marksFigure] while that goes on.
   final VoidCallback? onFigure;
-  final bool picking;
+  final bool marksWords, marksFigure;
 
   /// Puts a text beside a place in the paper, as a note.
   final void Function(String text, int page, Place? place)? onKeep;
@@ -206,10 +214,32 @@ class _ChatPanelState extends State<ChatPanel> {
     _news.addListener(_follow);
     WidgetsBinding.instance.addPostFrameCallback((_) => _toEnd());
     _getModels();
+    _measure(null);
+  }
+
+  @override
+  void didUpdateWidget(ChatPanel old) {
+    super.didUpdateWidget(old);
+    if (old.paper != widget.paper) _measure(old.paper);
+  }
+
+  /// What can be sent of the paper's text is said before anything is asked.
+  void _measure(OpenPaper? old) {
+    old?.sent.removeListener(_measured);
+    final paper = widget.paper;
+    if (paper == null || paper is FolderPaper) return;
+    paper
+      ..sent.addListener(_measured)
+      ..measure().ignore();
+  }
+
+  void _measured() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    widget.paper?.sent.removeListener(_measured);
     _news.removeListener(_follow);
     _scroll.dispose();
     _search.dispose();
@@ -292,7 +322,8 @@ class _ChatPanelState extends State<ChatPanel> {
     final ai = d.ai;
     if (!ai.signedIn) return _signInFirst(_send);
     try {
-      final answer = _chats.ask(paper, d.chat, text: text, parts: d.parts, whole: d.whole, by: ai);
+      final parts = [for (final p in d.parts) p is Figure && paper.isWhole(p) ? Figure(p.page, p.box, whole: true) : p];
+      final answer = _chats.ask(paper, d.chat, text: text, parts: parts, whole: d.whole, by: ai);
       // Saved in the chat now, so the field can be emptied.
       d
         ..update(() {
@@ -358,33 +389,61 @@ class _ChatPanelState extends State<ChatPanel> {
   // What is shown
 
   @override
-  Widget build(BuildContext context) => DefaultTextEditingShortcuts(
-    // Nearer than the reader's own shortcuts, so that the Delete key deletes letters here and not a mark.
-    child: Material(
-      type: MaterialType.transparency, // on the look's own ground
-      child: ListenableBuilder(
-        listenable: _news,
-        builder: (context, _) {
-          final f = _folder, closed = f != null ? f.closed : _chats.privacy.why(_desk.doc), ai = _desk.ai;
-          final signIn = ai is Gpt && closed == null && widget.paper != null && (_desk.signingIn && !ai.signedIn);
-          return Column(
-            children: [
-              _head(ai),
-              const Divider(height: 1),
-              if (f != null) _about(f),
-              Expanded(
-                child: _desk.listing
-                    ? _list()
-                    : signIn
-                    ? GptSignIn(gpt: ai, onDone: _signedIn)
-                    : _talk(closed),
-              ),
-              if (!_desk.listing && !signIn) ...[const Divider(height: 1), _foot(ai, closed)],
-            ],
-          );
-        },
+  Widget build(BuildContext context) {
+    // Built anew for another height only where that changes anything, and not with every step while the window is being resized.
+    (double, Widget)? last;
+    return DefaultTextEditingShortcuts(
+      // Nearer than the reader's own shortcuts, so that the Delete key deletes letters here and not a mark.
+      child: Material(
+        type: MaterialType.transparency, // on the look's own ground
+        child: LayoutBuilder(
+          builder: (context, space) {
+            // The head, what is said about a folder, and always some lines of the talk.
+            final about = _folder == null ? 0.0 : math.min(_why ? 240.0 : 62.0, space.maxHeight * 0.35);
+            final room = (space.maxHeight - 58 - about - 64).clamp(0.0, 560.0);
+            if (last case (final now, final shown) when now == room && _folder == null) return shown;
+            final shown = _whole(room, about);
+            last = (room, shown);
+            return shown;
+          },
+        ),
       ),
-    ),
+    );
+  }
+
+  /// [room]: how high the question and its buttons can be; [about]: what is said about a folder.
+  Widget _whole(double room, double about) => ListenableBuilder(
+    listenable: _news,
+    builder: (context, _) {
+      final f = _folder, closed = f != null ? f.closed : _chats.privacy.why(_desk.doc), ai = _desk.ai;
+      final signIn = ai is Gpt && closed == null && widget.paper != null && (_desk.signingIn && !ai.signedIn);
+      return Column(
+        children: [
+          _head(ai),
+          const Divider(height: 1),
+          if (f != null)
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: about),
+              child: SingleChildScrollView(child: _about(f)),
+            ),
+          Expanded(
+            child: _desk.listing
+                ? _list()
+                : signIn
+                ? GptSignIn(gpt: ai, onDone: _signedIn)
+                : _talk(closed),
+          ),
+          if (!_desk.listing && !signIn) ...[
+            const Divider(height: 1),
+            // In a low window the talk makes room for the question, and then the parts of the question scroll.
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: room),
+              child: SingleChildScrollView(child: _foot(ai, closed, room)),
+            ),
+          ],
+        ],
+      );
+    },
   );
 
   bool _why = false;
@@ -402,10 +461,13 @@ class _ChatPanelState extends State<ChatPanel> {
             child: Row(
               children: [
                 Expanded(
-                  child: Text(
-                    '${f.title}, ${f.total == 1 ? '1 paper' : '${f.total} papers'}',
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleSmall,
+                  child: Semantics(
+                    container: true, // or it is lost among what scrolls
+                    child: Text(
+                      '${f.title}, ${f.total == 1 ? '1 paper' : '${f.total} papers'}',
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall,
+                    ),
                   ),
                 ),
                 if (f.doing.isNotEmpty) ...[
@@ -476,9 +538,11 @@ class _ChatPanelState extends State<ChatPanel> {
                       child: InkWell(
                         borderRadius: BorderRadius.circular(10),
                         onTap: () => _desk.choose(a, _chats.modelOf(a)),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
-                          child: Text(a.name, style: TextStyle(fontSize: 14.5, color: _look.ink)),
+                        child: Springy(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
+                            child: Text(a.name, style: TextStyle(fontSize: 14.5, color: _look.ink)),
+                          ),
                         ),
                       ),
                     ),
@@ -503,7 +567,12 @@ class _ChatPanelState extends State<ChatPanel> {
   ChatLook get _look => GlassLook.of(context).chatLook;
 
   /// A button with a menu that stays within the chat. One of its own would open over the paper, as the chat is at the right edge.
-  Widget _menu(String hint, List<PopupMenuEntry<VoidCallback>> Function() items, {required Widget child}) => Builder(
+  Widget _menu(
+    String hint,
+    List<PopupMenuEntry<VoidCallback>> Function() items, {
+    Color? light,
+    required Widget child,
+  }) => Builder(
     builder: (button) => Tooltip(
       message: hint,
       child: InkWell(
@@ -529,7 +598,7 @@ class _ChatPanelState extends State<ChatPanel> {
           );
           if (mounted) chosen?.call();
         },
-        child: child,
+        child: Springy(light: light, above: true, round: 10, child: child),
       ),
     ),
   );
@@ -567,6 +636,7 @@ class _ChatPanelState extends State<ChatPanel> {
             ),
         ],
       ],
+      light: _look.onChosen.withValues(alpha: 0.45),
       child: Container(
         padding: const EdgeInsets.fromLTRB(13, 6, 5, 6),
         decoration: BoxDecoration(color: _look.chosen, borderRadius: BorderRadius.circular(10)),
@@ -688,6 +758,7 @@ class _ChatPanelState extends State<ChatPanel> {
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
           child: TextField(
+            cursorOpacityAnimates: cursorFades,
             controller: _search,
             decoration: InputDecoration(
               isDense: true,
@@ -734,7 +805,7 @@ class _ChatPanelState extends State<ChatPanel> {
                 ? 'The paper is still on its way.'
                 : _folder != null
                 ? 'Ask across the papers in this folder and its subfolders. Nothing is sent before you ask.'
-                : 'Ask about the paper. To ask about a passage, select its words or tap a highlight and choose "Ask". '
+                : 'Ask about the paper. For a passage or a figure, choose "Words" or "Figure" below and mark it on the page. '
                       'Nothing is sent before you ask.',
             textAlign: TextAlign.center,
             style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
@@ -780,6 +851,7 @@ class _ChatPanelState extends State<ChatPanel> {
     final coming = _chats.coming[chat.id];
     final mine = coming != null && coming.answer.follows == q?.id ? coming : null;
     final open = mine == null && q != null && t.answers.every((a) => a.state != AnswerState.done);
+    final earlier = chat.turns.any((o) => o.question != null && o != t && q != null && o.at < q.at);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -798,7 +870,13 @@ class _ChatPanelState extends State<ChatPanel> {
                     SelectableText(q.text, style: theme.textTheme.bodyMedium?.copyWith(color: c.onPrimaryContainer)),
                   const SizedBox(height: 4),
                   Text(
-                    _folder != null ? 'With the papers in this folder' : 'With ${_along(q.paper, q.parts)}',
+                    _folder != null
+                        ? 'With the papers in this folder${!earlier
+                              ? ''
+                              : _folder!.untold(chat.turns)
+                              ? ' and what may go of the chat so far'
+                              : ' and the chat so far'}'
+                        : 'With ${_along(q.paper, q.parts, earlier ? 'the chat so far' : null)}',
                     style: small?.copyWith(color: _look.questionSoft),
                   ),
                 ],
@@ -990,17 +1068,41 @@ class _ChatPanelState extends State<ChatPanel> {
     },
   ));
 
-  /// "the whole paper, words from page 5 and a picture from page 7"
-  static String _along(bool paper, List<Part> parts) {
-    final all = {
-      if (paper) 'the whole paper',
-      for (final p in parts) p is Figure ? 'a picture from page ${p.page}' : 'words from page ${p.page}',
-    }.toList();
-    if (all.isEmpty) return 'nothing but the question and this chat';
-    return all.length == 1 ? all.single : '${all.take(all.length - 1).join(', ')} and ${all.last}';
+  String _subject(List<Part> parts) => switch (parts) {
+    _ when _folder != null => 'this folder',
+    [] => 'this paper',
+    [Passage()] => 'this passage',
+    [final Figure f] => widget.paper?.isWhole(f) ?? f.whole ? 'this page' : 'this figure',
+    _ => 'these parts',
+  };
+
+  /// What was asked before goes along, and the pictures of the last questions.
+  String? _earlier(Chat? c) {
+    final turns = c?.turns ?? const <Turn>[];
+    if (turns.every((t) => t.question == null)) return null;
+    return AiChats.picturedAgain(turns, widget.paper?.base).isEmpty ? 'this chat' : 'this chat and its pictures';
   }
 
-  Widget _foot(Ai ai, String? closed) {
+  /// "the paper's text, 1 picture, this chat". Short, in one line: a second one would push up the buttons above it, under the finger
+  /// that is about to press them.
+  String _along(bool paper, List<Part> parts, [String? earlier]) {
+    final pictures = parts.whereType<Figure>().length, passages = parts.length - pictures;
+    final all = [
+      if (paper)
+        switch (widget.paper?.sent.value) {
+          null || TextSent.all => 'the paper\'s text',
+          TextSent.some => 'as much of its text as fits',
+          TextSent.none => 'no text, as it is a scan',
+        },
+      if (pictures > 0) pictures == 1 ? '1 picture' : '$pictures pictures',
+      if (passages > 0) passages == 1 ? '1 passage' : '$passages passages',
+      ?earlier,
+    ];
+    return all.isEmpty ? 'only the question' : all.join(', ');
+  }
+
+  /// [room]: how high it can be.
+  Widget _foot(Ai ai, String? closed, double room) {
     final d = _desk, theme = Theme.of(context), paper = widget.paper, coming = _chats.coming[d.chat];
     final why = closed != null ? '$closed Nothing of it is sent.' : ai.missing;
     if (why != null) {
@@ -1016,6 +1118,8 @@ class _ChatPanelState extends State<ChatPanel> {
     }
     if (paper == null) return const SizedBox(height: 8);
     final untold = _folder?.untold(d.now?.turns ?? const []) ?? false;
+    // What is left beside a question of one line and all the buttons.
+    final spare = room - 210, parts = d.parts.isEmpty ? 0.0 : (spare * 0.6).clamp(44.0, 130.0);
     return SafeArea(
       top: false,
       left: false,
@@ -1026,11 +1130,18 @@ class _ChatPanelState extends State<ChatPanel> {
           children: [
             if (d.parts.isNotEmpty)
               ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 130),
+                constraints: BoxConstraints(maxHeight: parts),
                 child: SingleChildScrollView(
                   child: Column(
                     children: [
-                      for (final p in d.parts) _PartView(p, onTap: () => _goToPart(p), onRemove: () => d.remove(p)),
+                      for (final p in d.parts)
+                        _PartView(
+                          p,
+                          key: ObjectKey(p),
+                          paper: paper,
+                          onTap: () => _goToPart(p),
+                          onRemove: () => d.remove(p),
+                        ),
                     ],
                   ),
                 ),
@@ -1057,17 +1168,14 @@ class _ChatPanelState extends State<ChatPanel> {
                             },
                           },
                           child: TextField(
+                            cursorOpacityAnimates: cursorFades,
                             controller: d.field,
                             focusNode: d.focus,
                             minLines: 1,
-                            maxLines: 6,
+                            maxLines: ((spare - parts) ~/ 22 + 1).clamp(2, 6),
                             textCapitalization: TextCapitalization.sentences,
                             decoration: InputDecoration(
-                              hintText: _folder != null
-                                  ? 'Ask about this folder'
-                                  : d.parts.isEmpty
-                                  ? 'Ask about this paper'
-                                  : 'Ask about this passage',
+                              hintText: 'Ask about ${_subject(d.parts)}',
                               border: InputBorder.none,
                               isDense: true,
                               contentPadding: const EdgeInsets.symmetric(vertical: 11),
@@ -1089,42 +1197,30 @@ class _ChatPanelState extends State<ChatPanel> {
             _choices(ai),
             const SizedBox(height: 8),
             if (_folder == null)
-              Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                children: [
-                  FilterChip(
-                    label: const Text('Whole paper'),
-                    selected: d.whole,
-                    visualDensity: VisualDensity.compact,
-                    onSelected: (on) => d.update(() => d.whole = on),
-                  ),
-                  ActionChip(
-                    label: const Text('Selected words'),
-                    visualDensity: VisualDensity.compact,
-                    onPressed: widget.onWords,
-                  ),
-                  FilterChip(
-                    label: Text(widget.picking ? 'Draw a box on the page' : 'Mark a figure'),
-                    selected: widget.picking,
-                    showCheckmark: false,
-                    visualDensity: VisualDensity.compact,
-                    onSelected: widget.onFigure == null ? null : (_) => widget.onFigure!(),
-                  ),
-                  ActionChip(
-                    label: const Text('This page'),
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () => d.add([paper.whole(paper.page)]),
-                  ),
-                ],
+              PartChoices(
+                paper: paper,
+                whole: d.whole,
+                parts: d.parts,
+                sent: paper.sent.value,
+                onWhole: d.takePaper,
+                onAdd: (p) => d.add([p]),
+                onRemove: d.remove,
+                onWords: widget.onWords,
+                onFigure: widget.onFigure,
+                marksWords: widget.marksWords,
+                marksFigure: widget.marksFigure,
               ),
-            const SizedBox(height: 4),
-            Text(
-              _folder != null
-                  ? 'To ${ai.name} goes the text of the papers, without those left out.'
-                        '${untold ? ' Some earlier answers do not go along: a paper was closed or deleted since, or two devices asked at once.' : ''}'
-                  : 'To ${ai.name} goes ${_along(d.whole, d.parts)}.',
-              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+            const SizedBox(height: 7),
+            // Beside the signs in the corners, which say that the window can be made larger.
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Text(
+                _folder != null
+                    ? 'To ${ai.name} goes the text of the papers, without those left out.'
+                          '${untold ? ' Some earlier answers do not go along: a paper was closed or deleted since, or two devices asked at once.' : ''}'
+                    : 'Sent to ${ai.name}: ${_along(d.whole, d.parts, _earlier(d.now))}',
+                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+              ),
             ),
           ],
         ),
@@ -1149,23 +1245,26 @@ class _SendButton extends StatelessWidget {
       child: Semantics(
         button: true,
         // On a surface of its own: on the panel's, the dark field would lie over it.
-        child: Material(
-          type: MaterialType.transparency,
-          child: Ink(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              borderRadius: shape,
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [look.accentTop, look.accent],
+        child: Springy(
+          child: Material(
+            type: MaterialType.transparency,
+            child: Ink(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                borderRadius: shape,
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [look.accentTop, look.accent],
+                ),
               ),
-            ),
-            child: InkWell(
-              onTap: onTap,
-              borderRadius: shape,
-              child: Icon(icon, size: 22, color: look.onAccent),
+              child: InkWell(
+                onTap: onTap,
+                borderRadius: shape,
+                splashFactory: NoSplash.splashFactory,
+                child: Icon(icon, size: 22, color: look.onAccent),
+              ),
             ),
           ),
         ),
@@ -1176,8 +1275,11 @@ class _SendButton extends StatelessWidget {
 
 /// A passage or a figure that a question is about. With [onRemove] it belongs to the question that is being written.
 class _PartView extends StatelessWidget {
-  const _PartView(this.part, {required this.onTap, this.onRemove});
+  const _PartView(this.part, {super.key, this.paper, required this.onTap, this.onRemove});
   final Part part;
+
+  /// For a small picture of a figure.
+  final OpenPaper? paper;
   final VoidCallback onTap;
   final VoidCallback? onRemove;
 
@@ -1201,12 +1303,13 @@ class _PartView extends StatelessWidget {
             child: Row(
               mainAxisSize: writing ? MainAxisSize.max : MainAxisSize.min,
               children: [
+                if (p is Figure && paper != null) ...[PartPicture(paper!, p), const SizedBox(width: 10)],
                 Flexible(
                   fit: writing ? FlexFit.tight : FlexFit.loose,
                   child: Text(
                     switch (p) {
                       Passage(:final text) => '"$text"',
-                      Figure() => 'Picture of a marked area',
+                      final Figure f => paper?.isWhole(f) ?? f.whole ? 'The whole page' : 'Marked figure',
                     },
                     maxLines: 3,
                     overflow: TextOverflow.ellipsis,

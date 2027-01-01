@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
@@ -53,7 +55,7 @@ class _PageLayerState extends State<PageLayer> {
   void _down(PointerDownEvent e) {
     if (e.kind == PointerDeviceKind.stylus) ReaderController.stylusSeen = true;
     final k = _stroke = Stroke(_r, e.localPosition);
-    if (k.tool == Tool.highlight) {
+    if (k.tool.marksAlong) {
       _r.textOf(widget.page).then((t) {
         k.text = t;
         if (mounted) _live.fire();
@@ -74,7 +76,7 @@ class _PageLayerState extends State<PageLayer> {
           k.erase(marks, _map.toPage(o), _reach);
         }
         if (k.erased.length > before) setState(() {});
-      case Tool.highlight:
+      case Tool.highlight || Tool.askWords || Tool.askFigure:
         k.at = at;
         _live.fire();
       default:
@@ -90,11 +92,14 @@ class _PageLayerState extends State<PageLayer> {
         _r.add(k.ink(steady(k.line), page: _page, id: Store.newId()));
       case Tool.eraser:
         _stroke = null;
-        _r.remove(k.erased.values);
+        _r.erase(k.erased.values);
         _end();
       case Tool.highlight:
         _end();
         if (!k.isTap) _r.highlightAlong(widget.page, _map, k.from, k.at, colour: k.colour).ignore();
+      case Tool.askWords || Tool.askFigure:
+        _end();
+        if (!k.isTap) _r.askAlong(widget.page, _map, k.from, k.at, tool: k.tool).ignore();
       default:
     }
   }
@@ -189,8 +194,11 @@ class _PageLayerState extends State<PageLayer> {
                     (g) => g
                       ..onUpdate = ((d) => setState(() => _moved += d.delta))
                       ..onEnd = (_) {
-                        final to = _map.shifted(sel, _moved);
-                        _moved = Offset.zero;
+                        // Another device may have changed or deleted it while it was under the finger.
+                        final now = _r.current(sel), by = _moved;
+                        setState(() => _moved = Offset.zero);
+                        if (now == null) return;
+                        final to = _map.shifted(now, by);
                         _r.selectionLow = _isLow(to);
                         _r.update(to);
                       }
@@ -205,17 +213,19 @@ class _PageLayerState extends State<PageLayer> {
         case Tool.text || Tool.note:
           layer = GestureDetector(
             behavior: HitTestBehavior.translucent,
-            onTapUp: (d) => writeMark(context, _r, _map, d.localPosition),
+            onTapUp: (d) =>
+                writeMark(context, _r, _map, d.localPosition, there: _hit(d.localPosition), isLow: _isLow).ignore(),
             child: IgnorePointer(child: paint),
           );
-        case Tool.pen || Tool.highlight || Tool.eraser:
+        case Tool.pen || Tool.highlight || Tool.eraser || Tool.askWords || Tool.askFigure:
           layer = RawGestureDetector(
             behavior: HitTestBehavior.translucent,
             gestures: {
               _DrawRecognizer: GestureRecognizerFactoryWithHandlers<_DrawRecognizer>(
                 _DrawRecognizer.new,
                 (g) => g
-                  ..allowed = ((kind) => kind != PointerDeviceKind.touch || !ReaderController.stylusSeen)
+                  ..allowed = ((kind) =>
+                      kind != PointerDeviceKind.touch || !ReaderController.stylusSeen || _r.tool.asks)
                   ..onDown = _down
                   ..onMove = _move
                   ..onUp = _up
@@ -264,13 +274,47 @@ class _TapNow extends TapGestureRecognizer {
   }
 }
 
-/// Takes the pointer at once, so a stroke starts where the pen lands and never turns into a scroll.
+/// Draws from where the pen lands, and never lets a stroke turn into a scroll. A finger draws at once too, but is the viewer's again if a
+/// second one comes down before it has gone far: the two are to move the page.
 class _DrawRecognizer extends OneSequenceGestureRecognizer {
   bool Function(PointerDeviceKind kind) allowed = (_) => true;
   void Function(PointerDownEvent e)? onDown;
   void Function(Offset at)? onMove;
   VoidCallback? onUp, onCancel;
   int? _pointer;
+  Offset _from = Offset.zero;
+  bool _finger = false, _dropped = false;
+  Timer? _resting;
+
+  @override
+  void addPointer(PointerDownEvent event) {
+    if (_pointer != null && _finger && event.kind == PointerDeviceKind.touch) resolve(GestureDisposition.rejected);
+    super.addPointer(event);
+  }
+
+  /// A hand that rests beside the pen, or any other finger that cannot draw, takes nothing away from the one that does.
+  @override
+  void handleNonAllowedPointer(PointerDownEvent event) {}
+
+  /// The viewer has it. Too late for that, the line is given up all the same.
+  @override
+  void resolve(GestureDisposition disposition) {
+    _resting?.cancel();
+    if (disposition == GestureDisposition.rejected) _drop();
+    super.resolve(disposition);
+  }
+
+  @override
+  void rejectGesture(int pointer) {
+    if (pointer == _pointer) _drop();
+  }
+
+  void _drop() {
+    _resting?.cancel();
+    if (_pointer == null || _dropped) return;
+    _dropped = true;
+    onCancel?.call();
+  }
 
   @override
   bool isPointerAllowed(PointerDownEvent event) =>
@@ -280,7 +324,13 @@ class _DrawRecognizer extends OneSequenceGestureRecognizer {
   void addAllowedPointer(PointerDownEvent event) {
     super.addAllowedPointer(event);
     _pointer = event.pointer;
-    resolve(GestureDisposition.accepted);
+    _from = event.position;
+    _finger = event.kind == PointerDeviceKind.touch;
+    _dropped = false;
+    // Two fingers of a hand come down within this time. Later, one that rests would be taken for a long press.
+    _finger
+        ? _resting = Timer(const Duration(milliseconds: 150), () => resolve(GestureDisposition.accepted))
+        : resolve(GestureDisposition.accepted);
     onDown?.call(event);
   }
 
@@ -288,12 +338,27 @@ class _DrawRecognizer extends OneSequenceGestureRecognizer {
   void handleEvent(PointerEvent event) {
     if (event.pointer != _pointer) return;
     if (event is PointerMoveEvent) {
+      if (_dropped) return;
+      // Before the viewer takes it for a scroll.
+      if (_resting?.isActive ?? false) {
+        if ((event.position - _from).distance > kTouchSlop / 2) resolve(GestureDisposition.accepted);
+      }
       onMove?.call(event.localPosition);
     } else if (event is PointerUpEvent || event is PointerCancelEvent) {
+      if (!_dropped) {
+        resolve(event is PointerUpEvent ? GestureDisposition.accepted : GestureDisposition.rejected);
+        if (!_dropped) onUp?.call();
+      }
       stopTrackingPointer(event.pointer);
       _pointer = null;
-      event is PointerUpEvent ? onUp?.call() : onCancel?.call();
     }
+  }
+
+  @override
+  void dispose() {
+    _resting?.cancel();
+    _pointer = null;
+    super.dispose();
   }
 
   @override
@@ -352,15 +417,17 @@ class _LivePainter extends CustomPainter {
     canvas.clipRect(Offset.zero & map.size);
     final k = state._stroke;
     if (k != null && k.tool == Tool.pen) _paintMark(canvas, map, k.ink(steady(k.line), page: page), colours);
-    if (k != null && k.tool == Tool.highlight && k.text != null) {
-      final m = map.marked(k.text, k.from, k.at);
-      if (m != null && m.lines.isNotEmpty) _paintMark(canvas, map, k.highlight(m.lines, page: page), colours);
+    var framed = selected, rim = 4.0;
+    if (k != null && k.tool.marksAlong) {
+      if (k.marked(map, k.from, k.at) case final a?) {
+        _paintMark(canvas, map, a, colours);
+        if (k.tool == Tool.askFigure) (framed, rim) = (a, 0);
+      }
     }
-    var framed = selected;
     if (moving case final a?) _paintMark(canvas, map, framed = map.shifted(a, state._moved), colours);
     if (framed != null) {
       canvas.drawRect(
-        map.viewRect(framed.bounds).inflate(4),
+        map.viewRect(framed.bounds).inflate(rim),
         Paint()
           ..color = const Color(0xFF1E88E5)
           ..style = PaintingStyle.stroke

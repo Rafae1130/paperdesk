@@ -12,6 +12,19 @@ import 'package:sqlite3/sqlite3.dart';
 
 import 'already_open.dart';
 
+/// What the user's other devices call this one.
+String deviceName() {
+  if (!Platform.isAndroid) return Platform.localHostname;
+  try {
+    // The host name is "localhost" on all of them.
+    final model = '${Process.runSync('getprop', ['ro.product.model']).stdout}'.trim();
+    if (model.isNotEmpty) return model;
+  } catch (_) {
+    // Any Android device, then.
+  }
+  return 'Android device';
+}
+
 // Kept for as long as the app runs: the system frees the lock when the app ends, also after a crash.
 @pragma('vm:entry-point') // nothing reads it, so the compiler would drop it, and the lock with it
 RandomAccessFile? libraryLock;

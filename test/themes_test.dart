@@ -17,8 +17,8 @@ void main() {
   PageColours page(String id) => AppTheme.of(id).page;
 
   test('the look that the user approved stays the first one, and shows all as it is', () {
-    expect(AppTheme.of(null).look(), same(GlassLook.light));
-    expect(AppTheme.of('no longer there').look(less: true), same(GlassLook.plain));
+    expect(AppTheme.of(null).look, same(GlassLook.light));
+    expect(AppTheme.of('no longer there').look, same(GlassLook.light));
     expect(page('glass').isNatural, isTrue);
     expect(page('glass').filter, isNull);
     for (final c in [...ReaderController.inkColours, ...ReaderController.highlightColours]) {

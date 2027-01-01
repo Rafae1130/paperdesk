@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:paperdesk/ai/ai.dart';
 import 'package:paperdesk/ai/chat.dart';
@@ -46,11 +47,17 @@ class _Paper implements OpenPaper {
   @override
   int page = 1;
   @override
+  final pageNow = ValueNotifier(1);
+  @override
   String get title => 'A paper';
   @override
   Future<List<String>> texts() async => pages_;
   @override
-  Future<Uint8List> picture(Figure f) async => Uint8List.fromList([f.page]);
+  final sent = ValueNotifier(null);
+  @override
+  Future<void> measure() async {}
+  @override
+  Future<Uint8List> picture(Figure f, {double longest = 1600}) async => Uint8List.fromList([f.page]);
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }

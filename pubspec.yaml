@@ -12,6 +12,8 @@ dependencies:
   file_selector: ^1.1.0
   flutter:
     sdk: flutter
+  flutter_webrtc:
+    path: packages/flutter_webrtc
   http: ^1.7.0
   material_ui: ^1.14.0
   path: ^1.9.1

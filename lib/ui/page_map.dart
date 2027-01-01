@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/painting.dart';
 import 'package:pdfrx/pdfrx.dart';
 
@@ -44,14 +46,30 @@ class PageMap {
     return a.moved(end.x - from.x, end.y - from.y);
   }
 
-  /// The text between two points, or the area itself on a page without text, such as a scan.
-  ({List<Box> lines, String text})? marked(PageText? text, Offset from, Offset to) {
+  /// The text between two points, or the area itself on a page without text, such as a scan. [words]: only whole ones.
+  ({List<Box> lines, String text})? marked(PageText? text, Offset from, Offset to, {bool words = false}) {
     if (text == null || text.chars.every((c) => c.width <= 0)) {
       return (lines: [pageBox(Rect.fromPoints(from, to))], text: '');
     }
-    final a = nearestChar(text.chars, toPage(from), 24), b = nearestChar(text.chars, toPage(to), 200);
+    final a = nearestChar(text.chars, toPage(from), words ? 200 : 24), b = nearestChar(text.chars, toPage(to), 200);
     if (a == null || b == null) return null;
-    return text.between(a, b);
+    if (!words) return text.between(a, b);
+    var (first, last) = a < b ? (a, b) : (b, a);
+    final all = text.text, end = math.min(all.length, text.chars.length);
+    bool letter(int i) => i >= 0 && i < end && all.codeUnitAt(i) > 32;
+    while (letter(first - 1) && letter(first)) {
+      first--;
+    }
+    while (letter(last + 1) && letter(last)) {
+      last++;
+    }
+    return text.between(first, last);
+  }
+
+  /// What a box between two points takes of the page; null if that is next to nothing.
+  ({List<Box> lines, String text})? area(Offset from, Offset to) {
+    final on = Rect.fromPoints(from, to).intersect(Offset.zero & size);
+    return on.width <= 6 * scale || on.height <= 6 * scale ? null : (lines: [pageBox(on)], text: '');
   }
 
   /// A new note whose top left corner is at [at].

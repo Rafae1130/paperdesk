@@ -188,7 +188,11 @@ class _Writer {
   }
 
   Future<int> _mark(PdfPagePlace page, DatedMark dated) async {
-    final a = dated.mark, m = PdfMark.of(a, dx: page.left, dy: page.bottom, turns: page.turns);
+    final a = switch (dated.mark) {
+      final TextBox t when !t.measured => measured(t, page.wide, page.high, page.turns),
+      final other => other,
+    };
+    final m = PdfMark.of(a, dx: page.left, dy: page.bottom, turns: page.turns);
     var rect = m.rect, draw = m.appearance, resources = '';
     final c = m.colour ?? 0xFF000000, alpha = _n((c >>> 24) / 255);
     final colour = [16, 8, 0].map((s) => ((c >> s & 0xFF) / 255).toStringAsFixed(4)).join(' ');

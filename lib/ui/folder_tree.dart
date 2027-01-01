@@ -7,6 +7,7 @@ import '../ai/ai.dart' show chatOn;
 import '../ai/privacy.dart';
 import '../core/folders.dart';
 import '../core/store.dart';
+import 'field_rim.dart';
 import 'glass/glass.dart';
 import 'glass/glass_menu.dart';
 
@@ -283,6 +284,7 @@ class _AskNameState extends State<_AskName> {
     content: SizedBox(
       width: 380,
       child: TextField(
+        cursorOpacityAnimates: cursorFades,
         controller: _field,
         autofocus: true,
         decoration: InputDecoration(labelText: 'Name', errorText: _wrong),

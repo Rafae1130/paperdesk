@@ -13,6 +13,7 @@ import 'folders.dart';
 import 'pdf_contents.dart';
 import 'records.dart';
 import 'remote.dart';
+import 'words.dart';
 
 /// Record IDs for facts about the paper itself; any other ID is an annotation.
 abstract final class Meta {
@@ -131,6 +132,9 @@ class Store {
       CREATE TABLE IF NOT EXISTS notes_files(remote_id TEXT PRIMARY KEY, version TEXT NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT) STRICT;
       CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, reads INTEGER NOT NULL) STRICT;
+      CREATE TABLE IF NOT EXISTS carried(
+        doc TEXT NOT NULL, id TEXT NOT NULL, clock TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(doc, id)) STRICT, WITHOUT ROWID;
     ''');
     // Libraries made by earlier versions lack these. An earlier version can still use a library that has them.
     for (final (table, column, type) in const [
@@ -142,9 +146,17 @@ class Store {
       ('docs', 'got_md5', 'TEXT'),
       ('docs', 'refused_md5', 'TEXT'),
       ('docs', 'printed', 'TEXT'),
+      ('docs', 'pushed_clock', 'TEXT'),
+      ('recs', 'seen', 'TEXT'),
     ]) {
       if (!_db.select('PRAGMA table_info($table)').any((c) => c['name'] == column)) {
         _db.execute('ALTER TABLE $table ADD COLUMN $column $type');
+        // What of a paper with edits that wait is in the cloud, only its file there can tell: see [knowsSent].
+        if (column == 'pushed_clock') {
+          _db.execute(
+            "UPDATE docs SET pushed_clock = (SELECT v FROM kv WHERE k = 'clock') WHERE pushed_seq >= edit_seq",
+          );
+        }
       }
     }
     var device = kv('device');
@@ -338,6 +350,7 @@ class Store {
     r['id'] as String,
     r['clock'] as String,
     r['data'] == null ? null : (jsonDecode(r['data'] as String) as Map).cast<String, Object?>(),
+    seen: r['seen'] == null ? null : (jsonDecode(r['seen'] as String) as Map).cast<String, String>(),
   );
 
   /// The marks of each paper written since the app was started, in order.
@@ -357,7 +370,13 @@ class Store {
   /// Saves a local edit; null [data] deletes. Returns the record as stored.
   Rec put(String docId, String recId, Map<String, Object?>? data) {
     final saved = atomically(() {
-      final r = Rec(recId, _clock.next(_now()), data);
+      final words = hasWords(data) || data == null && !Meta.isMeta(recId);
+      final r = Rec(
+        recId,
+        _clock.next(_now()),
+        data,
+        seen: words ? seenIn(data, before: rec(docId, recId), device: device) : null,
+      );
       setKv('clock', _clock.last);
       _writeRec(docId, r);
       _db.execute('UPDATE docs SET edit_seq = edit_seq + 1 WHERE id = ?', [docId]);
@@ -366,6 +385,9 @@ class Store {
     _changes.add(docId);
     return saved;
   }
+
+  /// No edit here is later than this.
+  String get lastClock => _clock.last;
 
   /// The clock for an edit made now.
   String stamp() {
@@ -393,14 +415,22 @@ class Store {
     _changes.add(docId);
   }
 
-  /// Takes in another device's records, keeping the newer version of each.
+  /// Takes in another device's records, keeping the newer version of each, and the words of both (words.dart).
   void merge(String docId, Iterable<Rec> incoming) {
     var changed = false;
     atomically(() {
       for (final r in incoming) {
         _clock.observe(r.clock);
         final mine = _db.select('SELECT clock FROM recs WHERE doc = ? AND id = ?', [docId, r.id]).firstOrNull;
-        if (mine != null && (mine['clock'] as String).compareTo(r.clock) >= 0) continue;
+        final order = (mine?['clock'] as String? ?? '').compareTo(r.clock);
+        if (order == 0) continue;
+        if (mine != null && (r.deleted || ofWords(r))) {
+          if (rec(docId, r.id)! case final here when ofWords(here) || ofWords(r)) {
+            if (_together(docId, here, r)) changed = true;
+            continue;
+          }
+        }
+        if (order > 0) continue;
         _writeRec(docId, r);
         changed = true;
       }
@@ -409,7 +439,84 @@ class Store {
     if (changed) _changes.add(docId);
   }
 
-  /// Those of [incoming] that [merge] would take. Asks once for all, so that a big file with one new mark costs little.
+  /// Writes what two versions of a note come to. False if there is nothing new.
+  bool _together(String docId, Rec here, Rec there) {
+    final (older, newer) = here.clock.compareTo(there.clock) < 0 ? (here, there) : (there, here);
+    // An earlier version of the app does not say what it knew. It cannot know what never left this device.
+    final sent =
+        _db.select('SELECT pushed_clock FROM docs WHERE id = ?', [docId]).firstOrNull?['pushed_clock'] as String? ?? '';
+    final now = together(older, newer, unsent: (c) => Rec.authorOf(c) == device && Rec.timeOf(c).compareTo(sent) > 0);
+    if (now.same) {
+      if (newer == there) {
+        _writeRec(docId, Rec(newer.id, newer.clock, newer.data, seen: now.seen));
+        return true;
+      }
+      // What is known from now on counts for the next edit here, but makes no new version, and nobody need look at the mark again.
+      _db.execute('UPDATE recs SET seen = ? WHERE doc = ? AND id = ?', [jsonEncode(now.seen), docId, here.id]);
+      return false;
+    }
+    _writeRec(docId, Rec(newer.id, _clock.next(_now()), now.data, seen: now.seen));
+    _db.execute('UPDATE docs SET edit_seq = edit_seq + 1 WHERE id = ?', [docId]);
+    return true;
+  }
+
+  // Marks that came straight from another device (live_papers.dart) are its own to send to the cloud. But it may be gone before it does
+  // that, and for long. So they are "carried" here until they are seen in its file there.
+
+  /// Takes in records that did not come from the cloud.
+  void mergeLive(String docId, List<Rec> incoming) => atomically(() {
+    // Right after the update from an earlier version it may not be known what of the notes here was sent. What came of them elsewhere
+    // waits for the cloud then, which tells both.
+    if (!knowsSent(docId)) incoming = incoming.where((r) => !r.deleted && !ofWords(r)).toList();
+    for (final r in incoming) {
+      // One by one: these are few, and going through all marks of a full page for each stroke would be felt.
+      final mine = _db.select('SELECT clock FROM recs WHERE doc = ? AND id = ?', [docId, r.id]).firstOrNull;
+      if (r.author == device || mine != null && (mine['clock'] as String).compareTo(r.clock) >= 0) continue;
+      _db.execute('INSERT OR REPLACE INTO carried(doc, id, clock) VALUES(?, ?, ?)', [docId, r.id, r.clock]);
+    }
+    merge(docId, incoming);
+  });
+
+  /// [recs] are in the file that the device [by] has in the cloud.
+  void seenInCloud(String docId, String by, List<Rec> recs) {
+    final mine = {
+      for (final r in _db.select('SELECT id, clock FROM carried WHERE doc = ? AND substr(clock, ?) = ?', [
+        docId,
+        HlcClock.prefixLength + 2,
+        by,
+      ]))
+        r['id'] as String: r['clock'] as String,
+    };
+    if (mine.isEmpty) return;
+    for (final r in recs) {
+      if (mine[r.id] case final clock? when clock.compareTo(r.clock) <= 0) {
+        _db.execute('DELETE FROM carried WHERE doc = ? AND id = ?', [docId, r.id]);
+      }
+    }
+  }
+
+  /// Sends what is still carried of a paper to the cloud, in this device's own file.
+  void sendCarried(String docId) {
+    final any = atomically(() {
+      _db.execute(
+        'DELETE FROM carried WHERE doc = ?1 AND NOT EXISTS '
+        '(SELECT 1 FROM recs r WHERE r.doc = carried.doc AND r.id = carried.id AND r.clock = carried.clock)',
+        [docId],
+      );
+      _db.execute('UPDATE carried SET sent = 1 WHERE doc = ? AND sent = 0', [docId]);
+      if (_db.updatedRows == 0) return false;
+      _db.execute('UPDATE docs SET edit_seq = edit_seq + 1 WHERE id = ?', [docId]);
+      return true;
+    });
+    if (any) _changes.add(docId);
+  }
+
+  /// Papers of which something is carried that this device has not sent either.
+  List<String> get carrying => [
+    for (final r in _db.select('SELECT DISTINCT doc FROM carried WHERE sent = 0')) r['doc'] as String,
+  ];
+
+  /// Those of [incoming] that [merge] would do anything with. Asks once for all, so that a big file with one new mark costs little.
   List<Rec> newer(String docId, List<Rec> incoming) {
     final mine = {
       for (final r in _db.select('SELECT id, clock FROM recs WHERE doc = ?', [docId]))
@@ -417,16 +524,19 @@ class Store {
     };
     return [
       for (final r in incoming)
-        if ((mine[r.id] ?? '').compareTo(r.clock) < 0) r,
+        if ((mine[r.id] ?? '').compareTo(r.clock) case final order
+            when order < 0 || order > 0 && (r.deleted || ofWords(r)))
+          r,
     ];
   }
 
   void _writeRec(String docId, Rec r) {
-    _db.execute('INSERT OR REPLACE INTO recs(doc, id, clock, data) VALUES(?, ?, ?, ?)', [
+    _db.execute('INSERT OR REPLACE INTO recs(doc, id, clock, data, seen) VALUES(?, ?, ?, ?, ?)', [
       docId,
       r.id,
       r.clock,
       r.data == null ? null : jsonEncode(r.data),
+      r.seen == null ? null : jsonEncode(r.seen),
     ]);
     if (!Meta.isMeta(r.id)) (_written[docId] ??= []).add(r.id);
     if (r.id == Meta.folder || r.id == Meta.trashed) folders.stale();
@@ -442,9 +552,10 @@ class Store {
               .select(
                 '''
             SELECT CAST('{"v":1,"device":' || json_quote(?1) || ',"reads":' || ?4 || ',"records":[' || coalesce(group_concat(
-              '{"id":' || json_quote(id) || ',"c":' || json_quote(clock) || ',"d":' || coalesce(data, 'null') || '}'
+              '{"id":' || json_quote(id) || ',"c":' || json_quote(clock) || ',"d":' || coalesce(data, 'null') || coalesce(',"s":' || seen, '') || '}'
             ), '') || ']}' AS BLOB) AS file
-            FROM recs WHERE doc = ?2 AND substr(clock, ?3) = ?1''',
+            FROM recs WHERE doc = ?2 AND (substr(clock, ?3) = ?1 OR EXISTS
+              (SELECT 1 FROM carried c WHERE c.doc = recs.doc AND c.id = recs.id AND c.clock = recs.clock))''',
                 [device, docId, HlcClock.prefixLength + 2, PdfContents.reads],
               )
               .single['file']
@@ -459,6 +570,16 @@ class Store {
       [docId],
     ))
       (id: r['id'] as String, clock: r['clock'] as String, gone: r['gone'] == 1),
+  ];
+
+  /// Those with words, deleted ones too if they are not of an earlier version.
+  List<({String id, String clock})> wordClocks(String docId) => [
+    for (final r in _db.select(
+      'SELECT id, clock FROM recs WHERE doc = ? AND (seen IS NOT NULL '
+      '''OR instr(data, '"k":"note"') > 0 OR instr(data, '"k":"text"') > 0)''',
+      [docId],
+    ))
+      (id: r['id'] as String, clock: r['clock'] as String),
   ];
 
   /// When each device last wrote anything that is known here, in milliseconds.
@@ -527,10 +648,20 @@ class Store {
       _db.execute('UPDATE docs SET notes_id = ? WHERE id = ?', [notesId, docId]);
 
   /// [seq] is the paper's edit count when the upload was prepared; edits made since stay pending.
-  void markPushed(String docId, int seq) {
-    _db.execute('UPDATE docs SET pushed_seq = max(pushed_seq, ?) WHERE id = ?', [seq, docId]);
+  /// The edits up to [seq], the last of them not after [clock], are in the cloud.
+  void markPushed(String docId, int seq, String clock) {
+    _db.execute(
+      "UPDATE docs SET pushed_seq = max(pushed_seq, ?), pushed_clock = max(coalesce(pushed_clock, ''), ?) WHERE id = ?",
+      [seq, clock, docId],
+    );
     _changes.add(docId);
   }
+
+  /// Whether it is known here which marks of this device are in the cloud. An earlier version did not write it down.
+  bool knowsSent(String docId) => _db.select(
+    'SELECT 1 FROM docs d JOIN notes_files n ON n.remote_id = d.notes_id WHERE d.id = ? AND d.pushed_clock IS NULL',
+    [docId],
+  ).isEmpty;
 
   void markRemoteGone(String docId) {
     _db.execute('UPDATE docs SET remote_gone = 1 WHERE id = ?', [docId]);

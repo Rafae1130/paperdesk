@@ -6,6 +6,7 @@ import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:paperdesk/core/annotation.dart' show Box;
 import 'package:paperdesk/ai/ai.dart';
 import 'package:paperdesk/ai/chat.dart';
 import 'package:paperdesk/ai/chat_panel.dart';
@@ -16,6 +17,8 @@ import 'package:paperdesk/ai/paper.dart';
 import 'package:paperdesk/core/store.dart';
 import 'package:paperdesk/ui/field_rim.dart';
 import 'package:paperdesk/ui/glass/glass_look.dart';
+import 'package:paperdesk/ui/reader_controller.dart';
+import 'package:pdfrx/pdfrx.dart' show PdfPage;
 import 'package:sqlite3/sqlite3.dart';
 
 class _Ai implements Ai {
@@ -62,6 +65,8 @@ class _Paper implements OpenPaper {
   @override
   int page = 1;
   @override
+  final pageNow = ValueNotifier(1);
+  @override
   String get title => 'A paper';
   @override
   Future<List<String>> texts() async {
@@ -70,6 +75,10 @@ class _Paper implements OpenPaper {
   }
 
   void Function()? onTexts;
+  @override
+  final sent = ValueNotifier<TextSent?>(null);
+  @override
+  Future<void> measure() async {}
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }
@@ -92,6 +101,7 @@ void main() {
     ]);
     chats = AiChats(store, [gpt, claude]);
   });
+  _measuring();
   tearDown(() {
     chats.dispose();
     store.close();
@@ -178,6 +188,133 @@ void main() {
     desk.dispose();
   });
 
+  testWidgets('it says what goes along with a question', (tester) async {
+    final desk = ChatDesk(chats, doc);
+    String said() => tester.widget<Text>(find.textContaining('Sent to')).data!;
+    Future<void> show() async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: ChatPanel(key: UniqueKey(), desk: desk, paper: _Paper(store, doc), onClose: () {}),
+          ),
+        ),
+      );
+      await tester.pump();
+    }
+
+    await show();
+    expect(said(), "Sent to ${gpt.name}: the paper's text");
+    await chats.ask(_Paper(store, doc), desk.chat, text: 'Why?', parts: const [], whole: true, by: gpt);
+    await show();
+    expect(said(), "Sent to ${gpt.name}: the paper's text, this chat");
+    expect(find.text("With the paper's text"), findsOneWidget);
+    await chats.ask(_Paper(store, doc), desk.chat, text: 'And?', parts: const [], whole: false, by: gpt);
+    await show();
+    expect(find.text('With the chat so far'), findsOneWidget, reason: 'the first question went along');
+    final shown = [const Figure(1, Box(0, 0, 9, 9))];
+    try {
+      await chats.ask(_Paper(store, doc), desk.chat, text: 'What is this?', parts: shown, whole: true, by: gpt);
+    } on AiProblem {
+      // No picture is made here.
+    }
+    await show();
+    expect(said(), "Sent to ${gpt.name}: the paper's text, this chat and its pictures");
+    await tester.pumpWidget(const SizedBox());
+    desk.dispose();
+  });
+
+  testWidgets('it does not claim that more goes along than does', (tester) async {
+    final desk = ChatDesk(chats, doc), paper = _Paper(store, doc);
+    String said() => tester.widget<Text>(find.textContaining('Sent to')).data!;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Material(
+          child: ChatPanel(desk: desk, paper: paper, onClose: () {}),
+        ),
+      ),
+    );
+    expect(said(), endsWith(": the paper's text"));
+    paper.sent.value = TextSent.some;
+    await tester.pump();
+    expect(said(), endsWith(': as much of its text as fits'));
+    paper.sent.value = TextSent.none;
+    await tester.pump();
+    expect(said(), endsWith(': no text, as it is a scan'));
+    await tester.pumpWidget(const SizedBox());
+    desk.dispose();
+  });
+
+  test('whether the text of the paper goes along is kept with what is being written', () {
+    final desk = ChatDesk(chats, doc)
+      ..field.text = 'Why?'
+      ..keep()
+      ..takePaper(false);
+    desk.dispose(); // the paper is closed at once
+    final again = ChatDesk(chats, doc);
+    expect((again.field.text, again.whole), ('Why?', false));
+    again
+      ..field.clear()
+      ..keep()
+      ..dispose();
+    final empty = ChatDesk(chats, doc);
+    expect(empty.whole, false, reason: 'also before anything is written');
+    empty.dispose();
+  });
+
+  test('what another device asked only becomes known after "Send" does not go along', () async {
+    final paper = _Paper(store, doc), other = Store(sqlite3.openInMemory(), now: () => 1700000000000);
+    addTearDown(other.close);
+    await chats.ask(paper, 'c', text: 'First', parts: const [], whole: true, by: gpt);
+    final there = other.addPdf(name: 'a.pdf', path: 'a.pdf', size: 1, md5: 'x');
+    other.merge(there, store.recs(doc));
+    ChatBook(other)
+        .ask(there, 'c', text: 'Asked elsewhere', parts: const [], paper: true, ai: 'gpt', model: null, base: 'x');
+    paper.onTexts = () => store.merge(doc, other.recs(there));
+    await chats.ask(paper, 'c', text: 'Second', parts: const [], whole: true, by: gpt);
+    expect(chats.book.chat(doc, 'c')!.turns.map((t) => t.question!.text), contains('Asked elsewhere'));
+    String sent(Talk t) => t.before.map((s) => s.text).join('\n');
+    expect(sent(gpt.talks.last), contains('First'));
+    expect(sent(gpt.talks.last), isNot(contains('Asked elsewhere')));
+    paper.onTexts = null;
+    await chats.ask(paper, 'c', text: 'Third', parts: const [], whole: true, by: gpt);
+    expect(sent(gpt.talks.last), contains('Asked elsewhere'), reason: 'now it was on the screen');
+  });
+
+  testWidgets('in the lowest window everything about the question can be reached', (tester) async {
+    for (final high in [380.0, 260.0]) {
+      final desk = ChatDesk(chats, doc)
+        ..field.text = 'One\ntwo\nthree\nfour\nfive\nsix\nseven'
+        ..parts = [for (var n = 1; n < 4; n++) Passage(n, 'Some words from page $n, and a few more to fill the line')];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: 420, // the letters of a test are wider than real ones
+              height: high,
+              child: Material(
+                child: ChatPanel(desk: desk, paper: _Paper(store, doc), onClose: () {}),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull, reason: 'nothing sticks out');
+      final foot = find.ancestor(of: find.byType(TextField), matching: find.byType(SingleChildScrollView)).last;
+      expect(tester.getRect(foot).top, greaterThan(110), reason: 'some lines of the talk stay above it');
+      for (final what in [find.byTooltip('Send the question'), find.textContaining('Sent to'), find.text('Figure')]) {
+        await tester.ensureVisible(what);
+        await tester.pump();
+        final at = tester.getRect(what);
+        expect(at.top >= 0 && at.bottom <= high, true, reason: '$what at $at in $high');
+        expect(what.hitTestable(), findsOneWidget);
+      }
+      await tester.pumpWidget(const SizedBox());
+      desk.dispose();
+    }
+  });
+
   testWidgets('the chat is closed while the list of models is on its way', (tester) async {
     final slow = _SlowGpt(GptDeskAccess(store, http.Client(), File('nowhere')));
     final desk = ChatDesk(AiChats(store, [slow]), doc);
@@ -251,4 +388,53 @@ void main() {
       await tester.pump(const Duration(seconds: 3));
     });
   }
+}
+
+/// A paper whose pages have [letters] each.
+class _Long extends OpenPaper {
+  _Long(Store store, String doc, int pages, this.letters)
+    : super(ReaderController(store, doc), List.filled(pages, _Page()));
+  final int letters;
+  final read = <int>[];
+  @override
+  Future<String> textOf(int page) async {
+    read.add(page);
+    return 'x' * letters;
+  }
+}
+
+class _Page extends Fake implements PdfPage {}
+
+void _measuring() {
+  for (final (pages, letters, sent, read) in [
+    (12, 3000, TextSent.all, 12),
+    (50, 9000, TextSent.some, 50),
+    (12, 3, TextSent.none, 12),
+    (400, 3000, TextSent.some, 0),
+  ]) {
+    test('of $pages pages with $letters letters goes along: ${sent.name}', () async {
+      final store = Store(sqlite3.openInMemory());
+      addTearDown(store.close);
+      final doc = store.addPdf(name: 'a.pdf', path: 'a.pdf', size: 1, md5: 'x');
+      final paper = _Long(store, doc, pages, letters);
+      addTearDown(paper.reader.dispose);
+      await paper.measure();
+      expect((paper.sent.value, paper.read.length), (sent, read));
+      await (paper.texts(), paper.texts()).wait;
+      expect(paper.sent.value, sent);
+      expect(paper.read.length, pages, reason: 'asked for several times, it is read once');
+    });
+  }
+  test('closed while it is being read, nothing of it is kept', () async {
+    final store = Store(sqlite3.openInMemory());
+    addTearDown(store.close);
+    final doc = store.addPdf(name: 'a.pdf', path: 'a.pdf', size: 1, md5: 'x');
+    final paper = _Long(store, doc, 12, 3000);
+    addTearDown(paper.reader.dispose);
+    final reading = paper.measure();
+    await Future<void>.delayed(Duration.zero);
+    paper.close();
+    await reading;
+    expect((paper.sent.value, paper.base, store.aiText('x')), (null, 'x', null));
+  });
 }

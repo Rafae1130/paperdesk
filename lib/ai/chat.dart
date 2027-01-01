@@ -35,7 +35,7 @@ sealed class Part {
           lines: [for (final l in m['l'] as List? ?? const []) Box.fromJson(l)],
           mark: m['m'] as String?,
         ),
-        'figure' => Figure(page, Box.fromJson(m['b'])),
+        'figure' => Figure(page, Box.fromJson(m['b']), whole: m['w'] == true),
         _ => null,
       };
     } catch (_) {
@@ -63,11 +63,14 @@ class Passage extends Part {
 
 /// An area of a page, sent as a picture. Only the place is kept; the picture is made from the PDF.
 class Figure extends Part {
-  const Figure(super.page, this.box);
+  const Figure(super.page, this.box, {this.whole = false});
   final Box box;
 
+  /// The page itself was chosen, and nothing marked on it.
+  final bool whole;
+
   @override
-  Map<String, Object?> toJson() => {'k': 'figure', 'p': page, 'b': box.toJson()};
+  Map<String, Object?> toJson() => {'k': 'figure', 'p': page, 'b': box.toJson(), if (whole) 'w': true};
 }
 
 class Question {
@@ -222,7 +225,7 @@ class Chat {
         ? q.text
         : switch (q.parts.firstOrNull) {
             Passage(:final text) => text,
-            Figure(:final page) => 'Figure on page $page',
+            Figure(:final page, :final whole) => whole ? 'Page $page' : 'Figure on page $page',
             null => '',
           };
     final line = from.replaceAll(RegExp(r'\s+'), ' ').trim();

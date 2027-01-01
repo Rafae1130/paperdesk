@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'glass.dart';
 import 'spring.dart';
+import 'springy.dart';
 
 /// One tool of the bar over the pages. [name] is short, [hint] says it in full.
 typedef ToolChoice = ({IconData icon, String name, String hint, bool on, VoidCallback onTap});
@@ -107,16 +108,19 @@ class _GlassToolBarState extends State<GlassToolBar> with SingleTickerProviderSt
                 smallBar(_at.value, less: less),
                 InkWell(
                   onTap: () => widget.motion.small.value = false,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 18),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      spacing: 8,
-                      children: [
-                        Icon(used.icon, size: 20),
-                        Text(used.name, style: strong),
-                        _number(strong),
-                      ],
+                  splashFactory: NoSplash.splashFactory,
+                  child: Springy(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        spacing: 8,
+                        children: [
+                          Icon(used.icon, size: 20),
+                          Text(used.name, style: strong),
+                          _number(strong),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -137,33 +141,41 @@ class _Tool extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final look = GlassLook.of(context), ink = tool.on ? look.onAccent : look.bar.ink;
-    return Tooltip(
-      message: tool.hint,
-      child: Semantics(
-        button: true,
-        selected: tool.on,
-        child: InkWell(
-          onTap: tool.onTap,
-          borderRadius: BorderRadius.circular(18),
-          child: Container(
-            height: 38,
-            padding: EdgeInsets.symmetric(horizontal: named ? 11 : 9),
-            decoration: BoxDecoration(color: tool.on ? look.accent : null, borderRadius: BorderRadius.circular(19)),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              spacing: 7,
-              children: [
-                Icon(tool.icon, size: 20, color: ink),
-                if (named)
-                  Text(
-                    tool.name,
-                    style: TextStyle(
-                      fontSize: 14.5,
-                      fontWeight: tool.on ? FontWeight.w700 : FontWeight.w500,
-                      color: ink,
-                    ),
-                  ),
-              ],
+    return TooltipVisibility(
+      visible: !named, // what is written there need not be said again
+      child: Tooltip(
+        message: tool.hint,
+        child: Semantics(
+          button: true,
+          selected: tool.on,
+          child: InkWell(
+            onTap: tool.onTap,
+            borderRadius: BorderRadius.circular(18),
+            splashFactory: NoSplash.splashFactory,
+            highlightColor: Colors.transparent,
+            child: Springy(
+              light: tool.on ? null : look.line,
+              child: Container(
+                height: 38,
+                padding: EdgeInsets.symmetric(horizontal: named ? 11 : 9),
+                decoration: BoxDecoration(color: tool.on ? look.accent : null, borderRadius: BorderRadius.circular(19)),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: 7,
+                  children: [
+                    Icon(tool.icon, size: 20, color: ink),
+                    if (named)
+                      Text(
+                        tool.name,
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: tool.on ? FontWeight.w700 : FontWeight.w500,
+                          color: ink,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             ),
           ),
         ),

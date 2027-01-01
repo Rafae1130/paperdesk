@@ -29,7 +29,20 @@ const _extra = <int, (int byte, int width)>{
 int? pdfByte(int c) => (c >= 0x20 && c <= 0x7E) || (c >= 0xA0 && c <= 0xFF) ? c : _extra[c]?.$1;
 
 double textWidth(String s, double size) =>
-    s.runes.fold(0.0, (w, c) => w + (c >= 32 && c <= 126 ? _widths[c - 32] : _extra[c]?.$2 ?? 556)) * size / 1000;
+    s.runes.fold(0.0, (w, c) => w + (c >= 32 && c <= 126 ? _widths[c - 32] : _extra[c]?.$2 ?? _other(c))) * size / 1000;
+
+/// Chinese, Japanese and Korean letters are as wide as they are high, and emoji are wider.
+int _other(int c) => c < 0x1100
+    ? 556
+    : c >= 0x1F000 && c < 0x20000
+    ? 1400
+    : c <= 0x115F ||
+          c >= 0x2E80 && c <= 0xD7A3 ||
+          c >= 0xF900 && c <= 0xFAFF ||
+          c >= 0xFE30 && c <= 0xFF60 ||
+          c >= 0x20000
+    ? 1000
+    : 556;
 
 /// [text] as drawn in a box [width] wide: its own line breaks, then words wrapped, then words too long
 /// for a line cut.
@@ -89,6 +102,29 @@ List<String> wrapText(String text, double size, double width) {
   double within(double at, double length, double page) => at + length > page - gap ? page - gap - length : at;
   final left = within(x, m.width, pageWidth), top = within(y, m.height, pageHeight);
   return (x: left < 0 ? 0 : left, y: top < 0 ? 0 : top, width: m.width, height: m.height);
+}
+
+/// [a] with the box that its words need, its corner where it was, on a page that is stored [wide] and [high] and shown turned to the right
+/// [turns] times by 90 degrees.
+TextBox measured(TextBox a, double wide, double high, int turns) {
+  final Box(:l, :b, :r, :t) = a.box;
+  // As the reader sees the page: from its left, and from its top.
+  final (x, y) = switch (turns % 4) {
+    1 => (b, l),
+    2 => (wide - r, b),
+    3 => (high - t, wide - r),
+    _ => (l, high - t),
+  };
+  final p = turns.isOdd
+      ? placeText(a.text, a.fontSize, x, y, high, wide)
+      : placeText(a.text, a.fontSize, x, y, wide, high);
+  final right = p.x + p.width, low = p.y + p.height;
+  return a.withText(a.text, switch (turns % 4) {
+    1 => Box(p.y, p.x, low, right),
+    2 => Box(wide - right, p.y, wide - p.x, low),
+    3 => Box(wide - low, high - right, wide - p.y, high - p.x),
+    _ => Box(p.x, high - low, right, high - p.y),
+  });
 }
 
 /// The boxes to mark for characters [start]..[end] (exclusive), one per line of text.

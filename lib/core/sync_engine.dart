@@ -29,6 +29,9 @@ class SyncEngine {
   /// Told about problems with a single file, which do not stop the rest from syncing.
   final void Function(String message)? onProblem;
 
+  /// Told what a device says about how to reach it. Nothing of that is kept here.
+  void Function(List<int> note)? onLive;
+
   late final _folders = FolderSync(store, remote, (m) => onProblem?.call(m));
 
   Future<void>? _running;
@@ -114,6 +117,9 @@ class SyncEngine {
         store.atomically(() => store.applyRemotePdf(f));
       }
     }
+    for (final c in changes) {
+      if (c.file case final f? when f.kind == RemoteKind.live && !f.trashed) await _takeLive(f);
+    }
     final notes = [
       for (final c in changes)
         if (c.file case final f? when f.kind == RemoteKind.notes && f.pdfId != null) f,
@@ -122,6 +128,17 @@ class SyncEngine {
     const lanes = 6;
     for (var i = 0; i < notes.length; i += lanes) {
       await Future.wait(notes.skip(i).take(lanes).map(_takeNotes));
+    }
+  }
+
+  Future<void> _takeLive(RemoteFile f) async {
+    if (onLive == null) return;
+    try {
+      onLive!(await remote.readNotes(f.id));
+    } on RemoteUnavailable {
+      rethrow; // no connection, or signed out: that holds for everything
+    } catch (_) {
+      // Without it two devices do not find each other until it is written anew. The marks must not wait for that.
     }
   }
 
@@ -136,11 +153,13 @@ class SyncEngine {
       return;
     }
     final List<Rec> recs;
+    String? by;
     try {
       recs = Timings.busy('reading marks from Drive', () {
         final json = jsonDecode(utf8.decode(bytes)) as Map;
         if (json['v'] != 1) throw FormatException('Unknown version ${json['v']}');
-        if (json['device'] case final String by) store.setReads(by, json['reads'] is int ? json['reads'] as int : 0);
+        by = json['device'] as String?;
+        if (by != null) store.setReads(by!, json['reads'] is int ? json['reads'] as int : 0);
         return [for (final r in json['records'] as List) Rec.fromJson((r as Map).cast())];
       });
     } catch (e) {
@@ -151,12 +170,29 @@ class SyncEngine {
     // In small portions, with room in between for the pen. Taking a portion twice does no harm, so an interruption does not either.
     const portion = 40;
     final docId = store.atomically(() => store.docForNotes(f.pdfId!));
+    if (by != null) store.seenInCloud(docId, by!, recs);
     final news = Timings.busy('reading marks from Drive', () => store.newer(docId, recs));
+    if (news.isNotEmpty && !store.knowsSent(docId)) await _askSent(docId);
     for (var i = 0; i < news.length; i += portion) {
       Timings.busy('taking in marks from Drive', () => store.merge(docId, news.skip(i).take(portion)));
       await Future<void>.delayed(Duration.zero);
     }
     store.setNotesVersion(f.id, f.version, f.md5);
+  }
+
+  /// Reads in this device's own file what of a paper has been sent, before anything of another device is weighed against it.
+  Future<void> _askSent(String docId) async {
+    final own = store.doc(docId)!.notesId!;
+    var last = '';
+    try {
+      for (final r in (jsonDecode(utf8.decode(await remote.readNotes(own))) as Map)['records'] as List) {
+        final clock = (r as Map)['c'] as String;
+        if (Rec.authorOf(clock) == store.device && clock.compareTo(last) > 0) last = clock;
+      }
+    } on RemoteNotFound {
+      // Then nothing is there.
+    }
+    store.markPushed(docId, 0, last);
   }
 
   // Sending
@@ -231,7 +267,7 @@ class SyncEngine {
     if (d.notesId == null) store.setNotesId(d.id, await remote.reserveId());
     final notesId = store.doc(d.id)!.notesId!;
     // Read together, with no await between them: the count must describe exactly these bytes.
-    final seq = store.doc(d.id)!.editSeq;
+    final seq = store.doc(d.id)!.editSeq, clock = store.lastClock;
     final bytes = Timings.busy('putting marks together for Drive', () => store.notesFile(d.id));
     RemoteFile f;
     if (store.notesVersion(notesId) != null) {
@@ -245,7 +281,7 @@ class SyncEngine {
     }
     store.atomically(() {
       store.setNotesVersion(notesId, f.version, f.md5);
-      store.markPushed(d.id, seq);
+      store.markPushed(d.id, seq, clock);
       store.setKv(_saidKey, '${PdfContents.reads}');
     });
   }

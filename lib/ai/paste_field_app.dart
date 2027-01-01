@@ -1,3 +1,5 @@
+import '../ui/field_rim.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 class PasteField extends StatefulWidget {
@@ -21,6 +23,7 @@ class _PasteFieldState extends State<PasteField> {
 
   @override
   Widget build(BuildContext context) => TextField(
+    cursorOpacityAnimates: cursorFades,
     controller: _field,
     decoration: const InputDecoration(border: OutlineInputBorder(), hintText: 'Paste the address here'),
     onChanged: (t) {

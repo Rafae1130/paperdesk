@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 
 import '../page_colours.dart';
+import 'springy.dart';
 
 /// One kind of glass: what it does to the picture behind it, and what lies on it.
 class GlassSurface {
@@ -79,16 +80,12 @@ class ChatLook {
       well = l.well,
       error = l.dark ? Color.lerp(l.danger, _white, 0.3)! : l.danger,
       wrong = l.danger.withAlpha(0x21),
-      top = l.less ? sheet : Color.lerp(sheet, l.dark ? l.desk.first : l.desk.last, l.dark ? 0.6 : 0.2)!,
-      bottom = l.less ? sheet : Color.lerp(sheet, l.desk.first, l.dark ? 1 : 0.4)!,
-      _light = l.less
-          ? null
-          : l.dark
-          ? _white.withAlpha(0x0F)
-          : l.accent.withAlpha(0x1F);
+      top = Color.lerp(sheet, l.dark ? l.desk.first : l.desk.last, l.dark ? 0.6 : 0.2)!,
+      bottom = Color.lerp(sheet, l.desk.first, l.dark ? 1 : 0.4)!,
+      _light = l.dark ? _white.withAlpha(0x0F) : l.accent.withAlpha(0x1F);
   factory ChatLook(GlassLook l) => ChatLook._(l, l.menu.solid.withAlpha(255));
   static const _white = Color(0xFFFFFFFF);
-  final Color? _light;
+  final Color _light;
   final Color ink, soft;
 
   /// Buttons: from the upper to the lower edge, and what is written on them.
@@ -126,15 +123,12 @@ class ChatLook {
   /// Its surface, with a soft light in the upper right corner.
   final Color top, bottom;
   Gradient get ground => LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [top, bottom]);
-  Gradient? get glow => switch (_light) {
-    final c? => RadialGradient(
-      center: const Alignment(0.84, -0.96),
-      radius: 1,
-      colors: [c, c.withAlpha(0)],
-      stops: const [0, 0.75],
-    ),
-    null => null,
-  };
+  Gradient get glow => RadialGradient(
+    center: const Alignment(0.84, -0.96),
+    radius: 1,
+    colors: [_light, _light.withAlpha(0)],
+    stops: const [0, 0.75],
+  );
 }
 
 /// All that decides how the app looks. [light], clear glass over a light ground, is what the user chose from drawings; the others are for the themes in `themes.dart`. Only the user changes it: a device that is set to dark does not.
@@ -157,7 +151,6 @@ class GlassLook extends ThemeExtension<GlassLook> {
     required this.desk,
     this.page = PageColours.natural,
     this.dark = false,
-    this.less = false,
   });
 
   static GlassLook of(BuildContext context) => Theme.of(context).extension<GlassLook>() ?? light;
@@ -165,9 +158,6 @@ class GlassLook extends ThemeExtension<GlassLook> {
   /// For the pages of a paper and the marks on them.
   final PageColours page;
   final bool dark;
-
-  /// Made for "Less movement and glass".
-  final bool less;
 
   /// For bars over the page, for menus, for panels at the side, and for the papers of the library.
   final GlassSurface bar, menu, side, card;
@@ -271,66 +261,6 @@ class GlassLook extends ThemeExtension<GlassLook> {
     desk: [Color(0xFFC9DCF7), Color(0xFFDCD9F6), Color(0xFFF5DFE2), Color(0xFFFBE9D3)],
   );
 
-  /// For "Less movement and glass": flat colours with a thin line around them, no light, shadow or blur.
-  static const plain = GlassLook._(
-    less: true,
-    bar: GlassSurface(
-      top: Color(0xFFFFFFFF),
-      bottom: Color(0xFFFFFFFF),
-      solid: Color(0xFFFFFFFF),
-      ink: Color(0xFF0D1320),
-      soft: Color(0xFF0D1320),
-      radius: 23,
-      shine: Color(0x00FFFFFF),
-      side: Color(0x00FFFFFF),
-      outline: Color(0x59192850),
-    ),
-    menu: GlassSurface(
-      top: Color(0xFFFFFFFF),
-      bottom: Color(0xFFFFFFFF),
-      solid: Color(0xFFFFFFFF),
-      ink: Color(0xFF0D1320),
-      soft: Color(0xFF2B3446),
-      radius: 26,
-      shine: Color(0x00FFFFFF),
-      side: Color(0x00FFFFFF),
-      outline: Color(0x59192850),
-    ),
-    side: GlassSurface(
-      top: Color(0xFFFFFFFF),
-      bottom: Color(0xFFFFFFFF),
-      solid: Color(0xFFFFFFFF),
-      ink: Color(0xFF0D1320),
-      soft: Color(0xFF414B5D),
-      radius: 26,
-      shine: Color(0x00FFFFFF),
-      side: Color(0x00FFFFFF),
-      outline: Color(0x40192850),
-    ),
-    card: GlassSurface(
-      top: Color(0xFFFFFFFF),
-      bottom: Color(0xFFFFFFFF),
-      solid: Color(0xFFFFFFFF),
-      ink: Color(0xFF0D1320),
-      soft: Color(0xFF414B5D),
-      radius: 20,
-      shine: Color(0x00FFFFFF),
-      side: Color(0x00FFFFFF),
-      outline: Color(0x40192850),
-    ),
-    ink: Color(0xFF0D1320),
-    soft: Color(0xFF414B5D),
-    accent: Color(0xFF0058D4),
-    onAccent: Color(0xFFFFFFFF),
-    link: Color(0xFF003F8C),
-    danger: Color(0xFF8A0F18),
-    line: Color(0x2B142346),
-    well: Color(0x1C1E3264),
-    field: Color(0xFFFFFFFF),
-    strip: Color(0xFFD3DFF6),
-    desk: [Color(0xFFEDEFF4), Color(0xFFEDEFF4)],
-  );
-
   /// [light] with other colours.
   factory GlassLook.tinted({
     required PageColours page,
@@ -338,15 +268,14 @@ class GlassLook extends ThemeExtension<GlassLook> {
     required Color soft,
     required Color accent,
     required List<Color> desk,
-    required bool less,
   }) {
-    final sheet = Color.lerp(page.paper, const Color(0xFFFFFFFF), 0.6)!, from = less ? plain : light;
+    final sheet = Color.lerp(page.paper, const Color(0xFFFFFFFF), 0.6)!;
     // A little denser than clear glass, as coloured ink is not as dark as black: it must be legible over a dark picture too.
     final more = ink == const Color(0xFF000000) ? 0 : 0x10;
     int dense(Color c, int by) => math.min(255, (c.a * 255).round() + by);
     GlassSurface dyed(GlassSurface s, [int by = 0]) => GlassSurface(
-      top: sheet.withAlpha(less ? 255 : dense(s.top, by)),
-      bottom: sheet.withAlpha(less ? 255 : dense(s.bottom, by)),
+      top: sheet.withAlpha(dense(s.top, by)),
+      bottom: sheet.withAlpha(dense(s.bottom, by)),
       solid: sheet.withAlpha((s.solid.a * 255).round()),
       ink: ink,
       soft: s.soft == s.ink ? ink : soft,
@@ -363,11 +292,10 @@ class GlassLook extends ThemeExtension<GlassLook> {
     );
     return GlassLook._(
       page: page,
-      less: less,
-      bar: dyed(from.bar, more),
-      menu: dyed(from.menu, 2 * more),
-      side: dyed(from.side),
-      card: dyed(from.card),
+      bar: dyed(light.bar, more),
+      menu: dyed(light.menu, 2 * more),
+      side: dyed(light.side),
+      card: dyed(light.card),
       ink: ink,
       soft: soft,
       accent: accent,
@@ -376,43 +304,37 @@ class GlassLook extends ThemeExtension<GlassLook> {
       danger: const Color(0xFF8A0F18),
       line: ink.withAlpha(0x2B),
       well: ink.withAlpha(0x1C),
-      field: sheet.withAlpha(less ? 255 : 0xB0),
+      field: sheet.withAlpha(0xB0),
       strip: desk.first,
-      desk: less ? [desk.first, desk.first] : desk,
+      desk: desk,
     );
   }
 
   /// Dark glass over a dark ground. What is chosen is light there.
-  factory GlassLook.night({
-    required PageColours page,
-    required Color glass,
-    required List<Color> desk,
-    required bool less,
-  }) {
+  factory GlassLook.night({required PageColours page, required Color glass, required List<Color> desk}) {
     const white = Color(0xFFFFFFFF), ink = Color(0xFFF2F3F5), soft = Color(0xFFC8CBD2);
     final low = Color.lerp(glass, desk.first, 0.5)!, flat = Color.lerp(glass, desk.first, 0.35)!;
     GlassSurface surface(GlassSurface s, int top, int bottom, int solid, double brightness, int shadow) => GlassSurface(
-      top: less ? flat : glass.withAlpha(top),
-      bottom: less ? flat : low.withAlpha(bottom),
-      solid: less ? flat : flat.withAlpha(solid),
+      top: glass.withAlpha(top),
+      bottom: low.withAlpha(bottom),
+      solid: flat.withAlpha(solid),
       ink: ink,
       soft: soft,
       radius: s.radius,
-      shine: white.withAlpha(less ? 0 : 0x4D),
-      side: white.withAlpha(less ? 0 : 0x1F),
-      outline: less ? white.withAlpha(0x40) : const Color(0x73000000),
+      shine: white.withAlpha(0x4D),
+      side: white.withAlpha(0x1F),
+      outline: const Color(0x73000000),
       shadows: [
-        if (!less && shadow > 0)
+        if (shadow > 0)
           BoxShadow(color: const Color(0xFF000000).withAlpha(shadow), blurRadius: 30, offset: const Offset(0, 10)),
       ],
-      blur: less ? 0 : s.blur,
+      blur: s.blur,
       saturation: s.saturation,
       brightness: brightness,
     );
     return GlassLook._(
       page: page,
       dark: true,
-      less: less,
       bar: surface(light.bar, 0xDC, 0xDC, 0xF7, 0.62, 0x6B),
       menu: surface(light.menu, 0xE0, 0xE0, 0xFA, 0.62, 0x73),
       side: surface(light.side, 0x99, 0x8C, 0xFF, 1, 0x59),
@@ -427,7 +349,7 @@ class GlassLook extends ThemeExtension<GlassLook> {
       well: const Color(0x52000000),
       field: const Color(0x5C000000),
       strip: desk.first,
-      desk: less ? [desk.first, desk.first] : desk,
+      desk: desk,
     );
   }
 
@@ -451,8 +373,7 @@ class GlassLook extends ThemeExtension<GlassLook> {
           outlineVariant: line,
           error: danger,
         );
-    final usual = _theme(this, colours, raised: solid, weak: menu.soft, chosen: accent, onChosen: onAccent);
-    return less ? usual.copyWith(pageTransitionsTheme: _atOnce) : usual;
+    return _theme(this, colours, raised: solid, weak: menu.soft, chosen: accent, onChosen: onAccent);
   }
 
   /// [raised] is what lies above all, such as menus and questions, with [weak] for what only tells something there, and [chosen] the row of a list that is in use.
@@ -484,6 +405,11 @@ class GlassLook extends ThemeExtension<GlassLook> {
         elevation: 4,
       ),
       tooltipTheme: const TooltipThemeData(waitDuration: Duration(milliseconds: 500)),
+      iconButtonTheme: IconButtonThemeData(style: springyButton(look)),
+      textButtonTheme: TextButtonThemeData(style: springyButton(look)),
+      filledButtonTheme: FilledButtonThemeData(
+        style: springyFilled(colours.primary, colours.onSurface.withValues(alpha: 0.12)),
+      ),
     );
     // These take the place of the usual style instead of adding to it, so they need the font as well.
     TextStyle text(double size, Color colour, [FontWeight? weight]) =>
@@ -512,8 +438,6 @@ class GlassLook extends ThemeExtension<GlassLook> {
       ),
     );
   }
-
-  static final _atOnce = PageTransitionsTheme(builders: {for (final p in TargetPlatform.values) p: const _AtOnce()});
 
   /// For all that is in the chat, its menus and questions too, so that its own widgets need not know these colours. The question is a
   /// `primaryContainer`, a page number in an answer a `secondaryContainer`, the passage that is asked about a `tertiaryContainer`.
@@ -571,25 +495,6 @@ class GlassLook extends ThemeExtension<GlassLook> {
   GlassLook copyWith() => this;
   @override
   GlassLook lerp(GlassLook? other, double t) => t < 0.5 || other == null ? this : other;
-}
-
-/// Another screen is there at once.
-class _AtOnce extends PageTransitionsBuilder {
-  const _AtOnce();
-
-  @override
-  Duration get transitionDuration => Duration.zero;
-  @override
-  Duration get reverseTransitionDuration => Duration.zero;
-
-  @override
-  Widget buildTransitions<T>(
-    PageRoute<T>? route,
-    BuildContext? context,
-    Animation<double> animation,
-    Animation<double> secondaryAnimation,
-    Widget? child,
-  ) => child!;
 }
 
 /// How well [text] can be read on [ground], from 1 to 21; 4.5 is the usual demand. Both without transparency.

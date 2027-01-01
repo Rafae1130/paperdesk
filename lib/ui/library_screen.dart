@@ -9,11 +9,15 @@ import '../app_services.dart';
 import '../core/folders.dart';
 import '../core/store.dart';
 import '../find/find_papers.dart';
+import 'field_rim.dart';
 import 'folder_tree.dart';
 import 'glass/glass.dart';
 import 'glass/glass_menu.dart';
 import 'glass/library_parts.dart';
+import 'glass/paper_route.dart';
 import 'glass/side_panel.dart';
+import 'glass/springy.dart';
+import 'glass/themes.dart';
 import 'glass/top_bar.dart';
 import 'mark_text.dart' show editText;
 import 'message.dart';
@@ -120,7 +124,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Widget? _last;
-  final _scaffold = GlobalKey<ScaffoldState>();
+  final _scaffold = GlobalKey<ScaffoldState>(), _askButton = GlobalKey();
 
   @override
   Widget build(BuildContext context) => StreamBuilder(
@@ -137,14 +141,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final open = _open;
     if (_show == _Show.folder && open == null) _show = _Show.all;
     final inside = open == null || _query.isNotEmpty ? const <Folder>[] : open.children;
-    final width = MediaQuery.sizeOf(context).width, wide = width >= 700, chat = (width * 0.34).clamp(320.0, 480.0);
+    final width = MediaQuery.sizeOf(context).width, wide = width >= 700, size = _app.chats.size;
+    final chat = SidePanel.widthOn(width, size.width);
     final asking = _asking && wide && open != null, docked = asking && _app.chats.spot == null;
-    final places = _places();
+    final places = _places(wide);
     final shown = _visible(docs);
     return GlassScaffold(
       scaffold: _scaffold,
       appBar: GlassTopBar(
         title: TextField(
+          cursorOpacityAnimates: cursorFades,
           decoration: const InputDecoration(
             hintText: 'Search titles, tags and folders',
             prefixIcon: Icon(Icons.search),
@@ -178,9 +184,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
           if (chatOn && open != null)
             if (wide)
               TextButton.icon(
+                key: _askButton,
                 onPressed: () => setState(() => _asking = !_asking),
                 icon: const Icon(Icons.forum_outlined),
-                label: const Tooltip(message: 'Ask about this folder', child: Text('Ask')),
+                label: const Text('Ask'),
               )
             else
               IconButton(
@@ -188,6 +195,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 onPressed: () => openFolderChat(context, _app, open.id),
                 icon: const Icon(Icons.forum_outlined),
               ),
+          if (wide) const ThemeButton(),
           SyncBadge(app: _app),
           const SizedBox(width: 8),
         ],
@@ -195,16 +203,21 @@ class _LibraryScreenState extends State<LibraryScreen> {
       drawer: wide
           ? null
           : Drawer(
-              child: SafeArea(child: PlacesPanel(child: places)),
+              child: SafeArea(
+                child: Padding(padding: const EdgeInsets.all(10), child: places),
+              ),
             ),
       floatingActionButton: AnimatedPadding(
         duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 300),
         curve: Curves.easeOutCubic,
         padding: EdgeInsets.only(right: docked ? chat : 0),
-        child: FloatingActionButton.extended(
-          onPressed: _pick,
-          icon: const Icon(Icons.add),
-          label: const Text('Add PDFs'),
+        child: Springy(
+          child: FloatingActionButton.extended(
+            onPressed: _pick,
+            splashColor: Colors.transparent,
+            icon: const Icon(Icons.add),
+            label: const Text('Add PDFs'),
+          ),
         ),
       ),
       body: SidePanel(
@@ -215,6 +228,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
         surface: GlassLook.of(context).chat,
         spot: _app.chats.spot,
         onSpot: (to) => setState(() => _app.chats.spot = to),
+        high: size.high,
+        onSize: (width, high) => setState(() => _app.chats.resize(width, high)),
+        button: () => placeOf(_askButton),
         panel: open == null
             ? const SizedBox.shrink()
             : FolderChat(
@@ -228,7 +244,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
             if (wide && (!docked || width >= 1100))
               SizedBox(
                 width: 300,
-                child: GlassSide(child: PlacesPanel(child: places)),
+                child: GlassSide(
+                  child: Padding(padding: const EdgeInsets.all(10), child: places),
+                ),
               ),
             Expanded(
               child: Column(
@@ -262,7 +280,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
-  Widget _places() {
+  Widget _places(bool wide) {
     ListTile place(_Show show, IconData icon, String name) => ListTile(
       dense: true,
       leading: Icon(icon),
@@ -288,6 +306,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
               Scaffold.maybeOf(context)?.closeDrawer();
               Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ChatsScreen(app: _app)));
             },
+          ),
+        // Otherwise it is in the bar, which has no room for it here.
+        if (!wide)
+          Builder(
+            builder: (context) => ListTile(
+              dense: true,
+              leading: const Icon(Icons.palette_outlined),
+              title: const Text('Theme'),
+              onTap: () => chooseTheme(context),
+            ),
           ),
         const PlacesTitle('Folders'),
         FolderTiles(
@@ -331,7 +359,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
     ];
     final trashed = _store.isTrashed(d);
     return ListTile(
-      leading: SyncSign(app: _app, docId: d.id),
+      leading: KeyedSubtree(
+        key: PaperPlace(d.id),
+        child: SyncSign(app: _app, docId: d.id),
+      ),
       title: Text(_store.title(d), overflow: TextOverflow.ellipsis),
       subtitle: details.isEmpty ? null : Text(details.join(' · '), overflow: TextOverflow.ellipsis),
       onTap: trashed ? null : () => openPaper(context, _app, d.id),

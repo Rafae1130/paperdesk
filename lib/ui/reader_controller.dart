@@ -13,9 +13,31 @@ import 'page_text.dart';
 
 export 'page_text.dart';
 
-enum Tool { browse, highlight, pen, text, note, eraser }
+/// The last two mark something for a question to an AI.
+enum Tool { browse, highlight, pen, text, note, eraser, askWords, askFigure }
 
-typedef _Edit = ({String id, Map<String, Object?>? before, Map<String, Object?>? after});
+extension HowToolsWork on Tool {
+  /// With these the pen, or whatever draws, never scrolls.
+  bool get draws => switch (this) {
+    Tool.pen || Tool.highlight || Tool.eraser || Tool.askWords || Tool.askFigure => true,
+    Tool.browse || Tool.text || Tool.note => false,
+  };
+
+  /// For a question, and by a finger too, even where a pen is in use.
+  bool get asks => this == Tool.askWords || this == Tool.askFigure;
+
+  /// Marks from one place to another.
+  bool get marksAlong => this == Tool.highlight || asks;
+}
+
+class _Edit {
+  _Edit(this.id, {this.before, this.after});
+  final String id;
+  final Map<String, Object?>? before, after;
+
+  /// Another device, or something else in the app, has written this mark since. Then it is no longer this edit's to take back.
+  bool stale = false;
+}
 
 /// The open paper: its marks, the active tool and undo. Every change is saved as it is made.
 class ReaderController extends ChangeNotifier {
@@ -37,11 +59,35 @@ class ReaderController extends ChangeNotifier {
 
   /// From bottom to top; a tap takes the topmost.
   final _byPage = <int, List<Annotation>>{};
-  List<Annotation> onPage(int page) => _byPage[page] ?? const [];
+  List<Annotation> onPage(int page) {
+    if (_rough.contains(page)) _measure(page);
+    return _byPage[page] ?? const [];
+  }
+
+  /// A page of the open PDF as it is shown; null until it is open.
+  PageMap? Function(int page)? mapOf;
+
+  /// The pages with a text that got words where the page was not known ([TextBox.measured]).
+  final _rough = <int>{};
+  void _measure(int page) {
+    final map = mapOf?.call(page);
+    if (map == null) return;
+    _rough.remove(page);
+    _byPage[page] = [
+      for (final a in _byPage[page] ?? const <Annotation>[])
+        if (a is TextBox && !a.measured)
+          (_known[a.id] = (clock: _known[a.id]!.clock, mark: _fitted(a, map))).mark
+        else
+          a,
+    ];
+  }
+
+  static TextBox _fitted(TextBox a, PageMap map) =>
+      a.withText(a.text, map.boxFor(map.viewRect(a.box).topLeft, a.text, a.fontSize));
 
   /// The topmost mark at [p], or one no farther away than [reach], in points.
   Annotation? markAt(int page, Pt p, double reach) => onPage(page).reversed.where((a) => a.hit(p, reach)).firstOrNull;
-  List<Annotation> get all => [for (final page in _byPage.keys.toList()..sort()) ..._byPage[page]!];
+  List<Annotation> get all => [for (final page in _byPage.keys.toList()..sort()) ...onPage(page)];
 
   final _known = <String, ({String clock, Annotation? mark})>{};
 
@@ -77,6 +123,7 @@ class ReaderController extends ChangeNotifier {
     for (final r in recs) {
       final a = _load(r);
       _known[r.id] = (clock: r.clock, mark: a);
+      if (a is TextBox && !a.measured) _rough.add(a.page);
       if (a != null) _byPage.putIfAbsent(a.page, () => []).add(a);
     }
     for (final marks in _byPage.values) {
@@ -87,6 +134,9 @@ class ReaderController extends ChangeNotifier {
   /// Shows what others wrote since: another device, or something else in this app.
   void _catchUp() {
     final ids = store.writtenSince(docId, _seen);
+    for (final e in [..._undo, ..._redo].expand((edits) => edits)) {
+      if (ids.contains(e.id)) e.stale = true;
+    }
     _seen = store.revision(docId);
     for (final id in ids) {
       final r = store.rec(docId, id);
@@ -107,14 +157,15 @@ class ReaderController extends ChangeNotifier {
   void _show(Rec saved, Annotation? now) {
     final before = _known.remove(saved.id)?.mark;
     // New lists, so that whoever holds the old one notices.
-    if (before != null) _byPage[before.page] = [...onPage(before.page).where((a) => a.id != saved.id)];
+    if (before != null) _byPage[before.page] = [..._byPage[before.page]!.where((a) => a.id != saved.id)];
     if (saved.deleted) return;
     _known[saved.id] = (clock: saved.clock, mark: now);
     if (now == null) return;
+    if (now is TextBox && !now.measured) _rough.add(now.page);
     // Above all that are in a lower layer, or older and in the same one. An edit made here is the newest.
     bool under(Annotation a) =>
         _layer(a) < _layer(now) || _layer(a) == _layer(now) && _known[a.id]!.clock.compareTo(saved.clock) < 0;
-    final marks = [...onPage(now.page)];
+    final marks = [...?_byPage[now.page]];
     _byPage[now.page] = marks..insert(marks.lastIndexWhere(under) + 1, now);
   }
 
@@ -123,9 +174,35 @@ class ReaderController extends ChangeNotifier {
   Tool _tool = Tool.browse;
   Tool get tool => _tool;
   set tool(Tool t) {
+    if (!_tool.asks) _before = _tool;
     _tool = t;
     _selectedId = null;
     notifyListeners();
+  }
+
+  // For a question: a part of the page is marked once, then the tool from before is back
+
+  Tool _before = Tool.browse;
+  void stopAsking() {
+    if (_tool.asks) tool = _before;
+  }
+
+  /// Hears what was marked: [lines] on a page with their words, or without any an area of it.
+  void Function(int page, List<Box> lines, String text)? onAsked;
+
+  /// Takes what lies between two places on a page, as [map] shows it now. If nothing does, the user can try again.
+  Future<void> askAlong(PdfPage page, PageMap map, Offset from, Offset to, {required Tool tool}) async {
+    PageText? text;
+    try {
+      if (tool == Tool.askWords) text = await textOf(page);
+    } catch (_) {
+      // Its area then, as a picture.
+    }
+    if (_closed || _tool != tool) return;
+    final m = tool == Tool.askFigure ? map.area(from, to) : map.marked(text, from, to, words: true);
+    if (m == null || m.lines.isEmpty) return;
+    stopAsking();
+    onAsked?.call(page.pageNumber, m.lines, m.text);
   }
 
   int _highlight = 0, _ink = 0;
@@ -142,7 +219,7 @@ class ReaderController extends ChangeNotifier {
       _ink = inkColours.indexOf(c);
     }
     if (selected case final s?) {
-      update(s.recoloured(c));
+      if (current(s) case final now?) update(now.recoloured(c));
     } else {
       notifyListeners();
     }
@@ -167,7 +244,8 @@ class ReaderController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// A tap on [a], or beside all marks, while browsing. The first one selects; one more on the same mark is for [edit].
+  /// A tap on [a], or beside all marks, while browsing. The first one selects; one more on the same mark is for [edit]. A note shows
+  /// nothing of its words on the page, so it opens at once.
   void tap(Annotation? a, {required bool Function(Annotation a) isLow, required void Function(Annotation a) edit}) {
     if (a == null) {
       if (_selectedId != null) select(null);
@@ -176,6 +254,7 @@ class ReaderController extends ChangeNotifier {
     } else {
       selectionLow = isLow(a);
       select(a);
+      if (a is Note) edit(a);
     }
   }
 
@@ -185,13 +264,43 @@ class ReaderController extends ChangeNotifier {
   bool get canUndo => _undo.isNotEmpty;
   bool get canRedo => _redo.isNotEmpty;
 
-  void add(Annotation a) => _commit([(id: a.id, before: null, after: a.toJson())], a);
-  void update(Annotation a) => _commit([(id: a.id, before: store.rec(docId, a.id)?.data, after: a.toJson())], a);
+  void add(Annotation a) => _commit([_Edit(a.id, after: a.toJson())], a);
+  void update(Annotation a) => _commit([_Edit(a.id, before: store.rec(docId, a.id)?.data, after: a.toJson())], a);
   void remove(Iterable<Annotation> gone) =>
-      _commit([for (final a in gone) (id: a.id, before: store.rec(docId, a.id)?.data, after: null)]);
+      _commit([for (final a in gone) _Edit(a.id, before: store.rec(docId, a.id)?.data)]);
+
+  /// Deletes what the eraser went over, but not what another device has made of it since: the user has not seen that.
+  void erase(Iterable<Annotation> gone) {
+    if (store.revision(docId) != _seen) _catchUp();
+    final same = [
+      for (final a in gone)
+        if (identical(_known[a.id]?.mark, a)) a,
+    ];
+    remove(same);
+    if (same.length == gone.length) return;
+    notifyListeners();
+    onKept?.call();
+  }
+
+  /// As it is now: another device may have changed [a] since it was shown, or deleted it.
+  Annotation? current(Annotation a) {
+    final r = store.rec(docId, a.id), shown = _known[a.id];
+    if (r == null || r.deleted) return null;
+    if (shown?.clock == r.clock) return shown!.mark;
+    final now = _load(r);
+    if (now is! TextBox || now.measured) return now;
+    final map = mapOf?.call(now.page);
+    return map == null ? now : _fitted(now, map);
+  }
 
   void _commit(List<_Edit> edits, [Annotation? shown]) {
     if (edits.isEmpty) return;
+    if (_closed) {
+      for (final e in edits) {
+        store.put(docId, e.id, e.after);
+      }
+      return;
+    }
     _save([for (final e in edits) (e.id, e.after)], shown);
     _undo.add(edits);
     _redo.clear();
@@ -209,20 +318,23 @@ class ReaderController extends ChangeNotifier {
         if (_selectedId != null && selected == null) _selectedId = null;
       });
 
-  void undo() {
-    if (_undo.isEmpty) return;
-    final edits = _undo.removeLast();
-    _save([for (final e in edits.reversed) (e.id, e.before)]);
-    _redo.add(edits);
-    notifyListeners();
-  }
+  /// Hears that something could not be undone, or done again, as another device has changed it since.
+  VoidCallback? onKept;
 
-  void redo() {
-    if (_redo.isEmpty) return;
-    final edits = _redo.removeLast();
-    _save([for (final e in edits) (e.id, e.after)]);
-    _undo.add(edits);
+  void undo() => _turn(_undo, _redo, (e) => e.before);
+  void redo() => _turn(_redo, _undo, (e) => e.after);
+
+  /// Takes back the last of [from]. What another device has made of a mark since is not touched.
+  void _turn(List<List<_Edit>> from, List<List<_Edit>> to, Map<String, Object?>? Function(_Edit e) now) {
+    if (from.isEmpty) return;
+    if (store.revision(docId) != _seen) _catchUp();
+    final edits = from.removeLast(), free = edits.where((e) => !e.stale).toList();
+    if (free.isNotEmpty) {
+      _save([for (final e in free) (e.id, now(e))]);
+      to.add(free);
+    }
     notifyListeners();
+    if (free.length < edits.length) onKept?.call();
   }
 
   // Page text, for highlighting
@@ -242,8 +354,7 @@ class ReaderController extends ChangeNotifier {
 
   void highlight(int page, List<Box> lines, String text, {int? colour}) {
     if (lines.isEmpty) return;
-    final mark = Highlight(id: Store.newId(), page: page, color: colour ?? highlightColour, lines: lines, text: text);
-    _closed ? store.put(docId, mark.id, mark.toJson()) : add(mark);
+    add(Highlight(id: Store.newId(), page: page, color: colour ?? highlightColour, lines: lines, text: text));
   }
 
   /// Marks what lies between two places on a page, as [map] shows it now. The page's text may still be on its way, and the paper may

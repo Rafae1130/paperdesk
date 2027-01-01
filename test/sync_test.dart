@@ -158,6 +158,65 @@ void main() {
     expect(b.visible(), a.visible());
   });
 
+  test('a file for finding each other that cannot be read does not hold up the marks', () async {
+    final cloud = FakeCloud(), a = Device('a', cloud), b = Device('b', cloud);
+    var heard = 0;
+    b.engine.onLive = (_) => heard++;
+    await a.remote.createLive('live', 'a', [1]);
+    b.remote.refused = RemoteKind.live;
+    final id = a.add('paper.pdf');
+    a.store.put(id, 'n', {'k': 'x'});
+    await a.engine.sync();
+    await b.engine.sync();
+    expect(heard, 0);
+    expect(b.store.docs(), hasLength(1));
+    expect(b.store.recs(b.store.docs().single.id).map((r) => r.id), contains('n'));
+  });
+
+  for (final waiting in [false, true]) {
+    test('after the update a note deleted elsewhere stays away${waiting ? ', though edits wait here' : ''}', () async {
+      final cloud = FakeCloud(), a = Device('a', cloud), b = Device('b', cloud);
+      Map<String, Object?> note(String text) => {'k': 'note', 'p': 1, 'c': 1, 't': text};
+      final id = a.add('paper.pdf');
+      a.store
+        ..put(id, 'old', note('old'))
+        ..put(id, 'other', note('other'));
+      await a.engine.sync();
+      await b.engine.sync();
+      final onB = b.store.docs().single.id;
+      b.store
+        ..put(onB, 'old', null)
+        ..put(onB, 'other', note('corrected'));
+      b.upgraded();
+      await b.engine.sync();
+      if (waiting) {
+        a.store
+          ..put(id, 'new', note('a'))
+          ..put(id, 'new', note('ab'))
+          ..put(id, 'new', note('abc'));
+      }
+      a.upgraded();
+      expect(a.store.knowsSent(id), !waiting);
+      // The other device is on the line before Drive has been asked. A stroke need not wait.
+      final stroke = b.store.put(onB, 'stroke', {'k': 'ink'});
+      a.store.mergeLive(id, [?b.store.rec(onB, 'old'), ?b.store.rec(onB, 'other'), stroke]);
+      expect(a.store.rec(id, 'stroke'), isNotNull);
+      expect(a.store.rec(id, 'old')!.deleted, !waiting);
+      await a.engine.sync();
+      await b.engine.sync();
+      await a.engine.sync();
+      expect(a.store.knowsSent(id), isTrue);
+      expect(
+        [
+          for (final r in a.store.recs(id))
+            if (r.data case {'t': final words}) '${r.id} $words',
+        ]..sort(),
+        [if (waiting) 'new abc', 'other corrected'],
+      );
+      expect(a.visible(), b.visible());
+    });
+  }
+
   test('a damaged notes file is reported and does not block other changes', () async {
     final cloud = FakeCloud();
     final a = Device('a', cloud), b = Device('b', cloud);

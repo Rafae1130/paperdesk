@@ -98,6 +98,7 @@ sealed class Annotation {
         box: Box.fromJson(j['b']),
         text: j['t']! as String,
         fontSize: (j['f']! as num).toDouble(),
+        measured: j['u'] != true,
       ),
       _ => null,
     };
@@ -230,29 +231,34 @@ class TextBox extends Annotation {
     required this.box,
     required this.text,
     required this.fontSize,
+    this.measured = true,
   });
 
   final Box box;
   final String text;
   final double fontSize;
 
+  /// Not when words came to it where nobody knew the page (words.dart). Then only the corner of [box] counts, until the page is known.
+  final bool measured;
+
   @override
   String get kind => 'text';
   @override
   Box get bounds => box;
-  TextBox _with({int? color, Box? box, String? text}) => TextBox(
+  TextBox _with({int? color, Box? box, String? text, bool? measured}) => TextBox(
     id: id,
     page: page,
     color: color ?? this.color,
     box: box ?? this.box,
     text: text ?? this.text,
     fontSize: fontSize,
+    measured: measured ?? this.measured,
   );
   @override
   TextBox moved(double dx, double dy) => _with(box: box.shift(dx, dy));
   @override
   TextBox recoloured(int color) => _with(color: color);
-  TextBox withText(String text, Box box) => _with(text: text, box: box);
+  TextBox withText(String text, Box box) => _with(text: text, box: box, measured: true);
   @override
-  Map<String, Object?> _fields() => {'b': box.toJson(), 't': text, 'f': fontSize};
+  Map<String, Object?> _fields() => {'b': box.toJson(), 't': text, 'f': fontSize, if (!measured) 'u': true};
 }

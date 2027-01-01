@@ -26,16 +26,29 @@ class _HintAreaState extends State<HintArea> {
   final _box = web.HTMLDivElement();
   _Hint? _shown;
 
-  /// Of the button that was just pressed: not again until the mouse has been elsewhere.
+  /// Of the button that was just pressed: not again until the mouse or the pen has been elsewhere.
   _Hint? _done;
   Timer? _over;
 
+  /// The mouse or the pen is on one of the tools that are parts of the web page. The app hears of that too, and finds no button there.
+  bool _onTools = false;
+
   late final JSExportedDartFunction _elsewhere = ((web.PointerEvent e) {
+    // The tools that are parts of the web page themselves, where there is no room for their names.
+    if (e.type == 'pointermove') _onTools = false;
+    if (e.type == 'pointermove' && e.pointerType != 'touch' && e.buttons == 0) {
+      final b = e.target.isA<web.Element>() ? (e.target as web.Element).closest('.narrow [data-hint]') : null;
+      _onTools = b != null;
+      if (b != null) {
+        final r = b.getBoundingClientRect();
+        return _show((text: b.getAttribute('data-hint')!, place: Rect.fromLTWH(r.x, r.y, r.width, r.height)));
+      }
+    }
     final h = _shown;
     if (h == null) return;
-    // The app does not hear of a mouse that has gone on to the pages, or out of the window.
+    // The app does not hear of a mouse or a pen that has gone on to the pages, or out of the window.
     final gone = switch (e.type) {
-      'pointermove' => e.pointerType == 'mouse' && !h.place.contains(Offset(e.exactX, e.exactY)),
+      'pointermove' => e.pointerType != 'touch' && !h.place.contains(Offset(e.exactX, e.exactY)),
       'pointerleave' => e.target == web.document.documentElement,
       _ => true,
     };
@@ -125,7 +138,7 @@ class _HintAreaState extends State<HintArea> {
     data: TooltipTheme.of(context)
         .copyWith(waitDuration: const Duration(days: 1), triggerMode: TooltipTriggerMode.manual),
     child: Listener(
-      onPointerHover: (e) => _show(_hintAt(e.position)),
+      onPointerHover: (e) => _onTools ? null : _show(_hintAt(e.position)),
       child: RawGestureDetector(
         excludeFromSemantics: true,
         gestures: {

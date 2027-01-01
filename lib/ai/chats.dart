@@ -22,6 +22,7 @@ class Coming {
 
   /// What is being done until the first word is there.
   late String doing = doc.startsWith('folder:') ? 'Reading the papers …' : 'Reading the paper …';
+  String _without = '';
   StreamSubscription<String>? _words;
   Completer<void>? _done;
   bool _over = false;
@@ -69,7 +70,8 @@ class AiChats extends ChangeNotifier {
       _open = 'chat_open:',
       _draft = 'chat_draft:',
       _panel = 'chat_panel',
-      _spot = 'chat_spot';
+      _spot = 'chat_spot',
+      _size = 'chat_size';
 
   /// The AI for a new chat: the one chosen last, if it can be used here.
   Ai get usual {
@@ -128,6 +130,17 @@ class AiChats extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// How large the user has made the chat: its width, and its height away from the edge. Null where that was never changed.
+  ({double? width, double? high}) get size {
+    final at = (store.kv(_size) ?? '').split(' ').map(double.tryParse).toList();
+    return (width: at.first, high: at.length > 1 ? at[1] : null);
+  }
+
+  void resize(double width, double? high) {
+    store.setKv(_size, '$width ${high ?? size.high ?? ''}');
+    notifyListeners();
+  }
+
   bool get panelOpen => store.kv(_panel) == '1';
   set panelOpen(bool on) => store.setKv(_panel, on ? '1' : '0');
 
@@ -169,8 +182,9 @@ class AiChats extends ChangeNotifier {
   /// Another attempt at an answer.
   Future<void> answer(OpenPaper paper, Question q, {required Ai by}) async {
     if (coming.containsKey(q.chat)) return;
-    // Settled now, as the list of models may change until the question goes out.
-    final doc = paper.doc, model = modelOf(by) ?? modelNow(by)?.id, strength = strengthOf(by);
+    // Settled now, as the list of models may change until the question goes out, and the talk too: what another device asked and this one
+    // hears of only then was not on the screen when the user pressed "Send".
+    final doc = paper.doc, model = modelOf(by) ?? modelNow(by)?.id, strength = strengthOf(by), before = _before(doc, q);
     final c = coming[q.chat] = Coming(doc, book.begin(doc, q, by: by.id, model: model, strength: strength));
     notifyListeners();
     try {
@@ -182,7 +196,7 @@ class AiChats extends ChangeNotifier {
               c.answer,
               model,
               strength,
-              _before(doc, q),
+              before,
               stopped: () => c._over,
               plan: (talk) => _plan(by, talk, c),
               progress: (s) {
@@ -190,9 +204,9 @@ class AiChats extends ChangeNotifier {
                 notifyListeners();
               },
             )
-          : await _talk(paper, q, c, model, strength);
+          : await _talk(paper, q, c, before, model, strength);
       if (c._over) return;
-      c.doing = 'Waiting for ${by.name} …';
+      c.doing = 'Waiting for ${by.name} …${c._without}';
       notifyListeners();
       var saved = DateTime.now();
       final done = Completer<void>();
@@ -246,7 +260,15 @@ class AiChats extends ChangeNotifier {
       if (t.question?.id != q.id && t.at < q.at) t,
   ];
 
-  Future<Talk> _talk(OpenPaper paper, Question q, Coming c, String? model, String? strength) async {
+  /// The last questions whose pictures go along again, or a follow-up could not be about them. Not those about an earlier PDF of the paper:
+  /// the same places may show something else in the one it has now, [base].
+  static Iterable<Question> picturedAgain(List<Turn> turns, String? base) => turns.reversed
+      .take(3)
+      .map((t) => t.question)
+      .nonNulls
+      .where((q) => q.base == base && q.parts.any((p) => p is Figure));
+
+  Future<Talk> _talk(OpenPaper paper, Question q, Coming c, List<Turn> turns, String? model, String? strength) async {
     String? text;
     final near = [for (final p in q.parts) p.page];
     if (q.paper) {
@@ -255,21 +277,17 @@ class AiChats extends ChangeNotifier {
         if (!q.parts.any((p) => p is Figure)) {
           throw const AiProblem(
             Trouble.refused,
-            'This paper is a scan: it has no text that could be sent. Use "This page" or "Mark a figure" below and ask about the picture.',
+            'This paper is a scan: it has no text that could be sent. Use "Page" or "Figure" below and ask about the picture.',
           );
         }
       } else {
         text = paperText(paper.title, texts, choosePages(texts, q.text, near.isEmpty ? [paper.page] : near));
       }
     }
-    final turns = _before(paper.doc, q);
-    // Pictures of the last questions go along again, or a follow-up could not be about them.
     final pictures = <String, List<Uint8List>>{};
     Future<void> draw(Question of) async {
       final figures = of.parts.whereType<Figure>();
-      if (figures.isEmpty) return;
-      // Places in an earlier PDF may show something else in this one.
-      if (of.base != paper.base) return;
+      if (figures.isEmpty || of.base != paper.base) return;
       pictures[of.id] = [for (final f in figures) await paper.picture(f)];
     }
 
@@ -281,11 +299,11 @@ class AiChats extends ChangeNotifier {
     if (q.parts.any((p) => p is Figure) && !pictures.containsKey(q.id)) {
       throw const AiProblem(Trouble.refused, 'The PDF has changed since this was marked. Mark the figure again.');
     }
-    for (final t in turns.reversed.take(3)) {
+    for (final earlier in picturedAgain(turns, paper.base)) {
       try {
-        if (t.question case final earlier?) await draw(earlier);
+        await draw(earlier);
       } catch (_) {
-        // The talk goes on without it.
+        c._without = ' An earlier picture could not be made and does not go along.';
       }
     }
     return Talk(

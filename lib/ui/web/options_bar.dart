@@ -1,11 +1,12 @@
 import 'dart:js_interop';
 import 'dart:math' as math;
 
-import 'package:material_ui/material_ui.dart' show Color, ColorScheme, EdgeInsets;
+import 'package:material_ui/material_ui.dart' show Color, ColorScheme, Colors, EdgeInsets;
 import 'package:web/web.dart' as web;
 
 import '../glass/glass_look.dart';
 import '../glass/web/glass_element.dart' show asGlass;
+import '../glass/web/springy_element.dart';
 import '../page_colours.dart';
 import '../pages_control.dart';
 import 'hand.dart' show ExactPlace;
@@ -106,8 +107,9 @@ class OptionsBar {
     for (final (i, c) in o.colours.indexed) {
       final e = _add('paper-colour')
         ..setAttribute('aria-label', 'Colour')
-        ..style.setProperty('--colour', '#${(page.shown(c) & 0xFFFFFF).toRadixString(16).padLeft(6, '0')}');
-      _button(e, () => _now!.onColour!(_now!.colours[i]));
+        ..style.setProperty('--colour', '#${(page.shown(c) & 0xFFFFFF).toRadixString(16).padLeft(6, '0')}')
+        ..style.setProperty('--tick-ink', tickOn(page.shown(c)) == Colors.white ? '#fff' : '#000');
+      springyElement(e, () => _now!.onColour!(_now!.colours[i]));
       _colours.add(e);
     }
     if (o.width != null) _makeSlider();
@@ -115,37 +117,12 @@ class OptionsBar {
       final e = _add('paper-action')
         ..setAttribute('data-icon', String.fromCharCode(a.icon.codePoint))
         ..textContent = a.label;
-      _button(e, () => _now!.actions[i].onTap());
+      springyElement(e, () => _now!.actions[i].onTap());
     }
     if (o.hint != null) _hint = _add('paper-hint');
   }
 
   void _on(web.HTMLElement e, String event, void Function(web.PointerEvent e) f) => e.addEventListener(event, f.toJS);
-
-  void _button(web.HTMLElement e, void Function() f) {
-    e.setAttribute('role', 'button');
-    int? by;
-    void done() {
-      by = null;
-      e.classList.remove('pressed');
-    }
-
-    _on(e, 'pointerdown', (p) {
-      if (p.pointerType == 'mouse' && p.button != 0) return;
-      by = p.pointerId;
-      e.classList.add('pressed');
-    });
-    _on(e, 'pointercancel', (_) => done());
-    _on(e, 'pointerup', (p) {
-      if (by != p.pointerId) return;
-      done();
-      final r = e.getBoundingClientRect();
-      const slack = 8;
-      if (p.exactX < r.left - slack || p.exactX > r.right + slack) return;
-      if (p.exactY < r.top - slack || p.exactY > r.bottom + slack) return;
-      f();
-    });
-  }
 
   void _makeSlider() {
     final s = _slider = _add('paper-slider')
@@ -207,17 +184,21 @@ final _css =
   translate: calc(var(--beside, 0px) / -2); transition: var(--aside); height: 50px; margin: 0 auto; padding: 0 12px;
   align-items: center; font: 500 14.5px/20px Arial, Helvetica, sans-serif;
   touch-action: none; cursor: default; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none }
-.paper-colour { flex: none; width: 38px; height: 48px; display: flex; align-items: center; justify-content: center; cursor: pointer }
-.paper-colour::before { content: ''; box-sizing: border-box; width: 26px; height: 26px; border-radius: 50%; background: var(--colour);
-  border: 2.5px solid transparent }
-.paper-colour[aria-pressed=true]::before { border-color: var(--text) }
-.paper-colour.pressed::before { box-shadow: 0 0 0 7px color-mix(in srgb, var(--text) 12%, transparent) }
+.paper-colour { position: relative; flex: none; width: 38px; height: 48px; display: flex; align-items: center; justify-content: center; cursor: pointer }
+/* The one in use is larger, has a tick and a ring at a distance. */
+.paper-colour::before { content: ''; width: 20px; height: 20px; border-radius: 50%; background: var(--colour);
+  outline: 2.5px solid transparent; outline-offset: 0; transition: transform 120ms, width 180ms, height 180ms, outline-offset 180ms }
+.paper-colour[aria-pressed=true]::before { width: 26px; height: 26px; outline-color: var(--text); outline-offset: 2.5px }
+.paper-colour[aria-pressed=true]::after { content: ''; position: absolute; width: 6px; height: 12px; margin-top: -4px;
+  border: solid var(--tick-ink); border-width: 0 2.5px 2.5px 0; transform: rotate(45deg) }
+.paper-colour[aria-pressed=true] { width: 46px }
 .paper-action { flex: none; display: flex; align-items: center; height: 40px; padding: 0 16px 0 12px; border-radius: 20px;
   color: var(--text); white-space: nowrap; cursor: pointer }
 .paper-bar.words { padding: 0 8px }
 .paper-action::before { content: attr(data-icon); width: 18px; margin-right: 8px; font: 18px/1 PaperIcons; letter-spacing: 0 }
 .paper-action.pressed { background: color-mix(in srgb, var(--main) 12%, transparent) }
-@media (hover: hover) { .paper-action:hover:not(.pressed) { background: color-mix(in srgb, var(--main) 8%, transparent) } }
+.paper-action.hovered:not(.pressed) { background: color-mix(in srgb, var(--main) 9%, transparent) }
+.paper-colour.hovered::before { transform: scale(1.14) }
 .paper-hint { min-width: 0; margin: 0 12px; letter-spacing: .25px; white-space: pre-line; overflow: hidden; display: -webkit-box;
   -webkit-box-orient: vertical; -webkit-line-clamp: 2 }
 .paper-slider { position: relative; flex: 0 1 auto; width: 180px; min-width: 90px; height: 48px; cursor: pointer }

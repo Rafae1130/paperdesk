@@ -9,6 +9,7 @@ import '../glass_scope.dart';
 import '../spring.dart';
 import '../tool_bar.dart' show GlassToolBar, ToolChoice;
 import 'glass_element.dart';
+import 'springy_element.dart';
 
 /// The tools over the pages of the web version, as elements of the web page (why: see OptionsBar). They look and move like
 /// [GlassToolBar], but without the app drawing anything.
@@ -29,10 +30,8 @@ class PageTools {
         );
       }
     }
-    _press(small, () => motion.small.value = false);
-    small
-      ..setAttribute('role', 'button')
-      ..setAttribute('aria-label', 'Show all tools');
+    springyElement(small, () => motion.small.value = false, stays: true);
+    small.setAttribute('aria-label', 'Show all tools');
     motion.small.addListener(_go);
     _draw(0);
   }
@@ -140,38 +139,17 @@ class PageTools {
     _buttons.clear();
     for (final (i, t) in tools.indexed) {
       final e = _add(full, 'paper-tool')
-        ..setAttribute('role', 'button')
         ..setAttribute('aria-label', t.hint)
+        ..setAttribute('data-hint', t.hint)
         ..setAttribute('data-icon', _letter(t.icon))
         ..append(web.HTMLSpanElement()..textContent = t.name);
-      _press(e, () => _now[i].onTap());
+      springyElement(e, () => _now[i].onTap());
       _buttons.add(e);
     }
     _used = _add(small, 'paper-tool')..append(web.HTMLSpanElement());
     _numbers = [
       for (final e in [full, small]) _add(e, 'paper-number')..textContent = _page,
     ];
-  }
-
-  void _press(web.HTMLElement e, void Function() f) {
-    int? by;
-    void on(String event, void Function(web.PointerEvent p) f) => e.addEventListener(event, f.toJS);
-    void done() {
-      by = null;
-      e.classList.remove('pressed');
-    }
-
-    on('pointerdown', (p) {
-      if (p.pointerType == 'mouse' && p.button != 0) return;
-      by = p.pointerId;
-      e.classList.add('pressed');
-    });
-    on('pointercancel', (_) => done());
-    on('pointerup', (p) {
-      if (by != p.pointerId) return;
-      done();
-      f();
-    });
   }
 }
 
@@ -221,8 +199,12 @@ const _css = '''
 .paper-tool::before { content: attr(data-icon); font: 20px/1 PaperIcons }
 .paper-tool span { margin-left: 7px }
 .narrow .paper-tool span, .narrow .paper-number { display: none }
+.paper-tool { transition: background 120ms }
+.paper-tool.hovered { background: color-mix(in srgb, var(--line) 75%, transparent) }
 .paper-tool.pressed { background: var(--line) }
-.paper-tool[aria-pressed=true] { background: var(--on); color: var(--ink-on); font-weight: 700 }
+.paper-tool[aria-pressed=true].hovered { background: color-mix(in srgb, var(--on) 88%, white) }
+.paper-tool[aria-pressed=true]:not(.hovered) { background: var(--on) }
+.paper-tool[aria-pressed=true] { color: var(--ink-on); font-weight: 700 }
 .paper-number { padding: 0 12px; font-weight: 700; font-variant-numeric: tabular-nums }
 .paper-tool + .paper-number { border-left: 1px solid var(--line); margin-left: 5px }
 ''';

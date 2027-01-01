@@ -11,6 +11,7 @@ import '../../core/annotation.dart';
 import '../../core/timings.dart';
 import '../glass/glass.dart';
 import '../glass/tool_bar.dart';
+import '../glass/paper_route.dart';
 import '../glass/web/page_tools.dart';
 import '../mark_text.dart';
 import '../message.dart';
@@ -18,7 +19,6 @@ import '../page_map.dart';
 import '../pages_control.dart';
 import '../paper_search.dart';
 import '../reader_controller.dart';
-import 'area_picker.dart';
 import 'hand.dart';
 import 'options_bar.dart';
 import 'page_message.dart';
@@ -27,6 +27,7 @@ import 'timing_box.dart';
 import 'words_view.dart';
 
 export 'hint_area.dart';
+export 'hover_end.dart' show watchHover;
 
 /// The pages of a paper as part of the web page itself. See [PageStack].
 class WebPages extends StatefulWidget {
@@ -97,7 +98,8 @@ class _WebPagesState extends State<WebPages> {
         widget.onTouched();
         if (!_keyboard.hasFocus) _keyboard.requestFocus();
       },
-      onPlace: (s, at) => writeMark(context, _reader, s.marks.map, at),
+      onPlace: (s, at, there, isLow) =>
+          writeMark(context, _reader, s.marks.map, at, there: there, isLow: isLow).ignore(),
       onEdit: _edit,
     );
     _stack
@@ -131,9 +133,7 @@ class _WebPagesState extends State<WebPages> {
       ..unselect = _unselect
       ..timings = _times.toggle
       ..showPassage = _showPassage
-      ..uncover = _uncover
-      ..pickArea = _area.pick
-      ..stopPicking = _area.stop;
+      ..uncover = _uncover;
     web.document
       ..addEventListener('selectionchange', _selection)
       ..addEventListener('copy', _copy);
@@ -147,7 +147,6 @@ class _WebPagesState extends State<WebPages> {
       ..removeEventListener('selectionchange', _selection)
       ..removeEventListener('copy', _copy);
     _unselect();
-    _area.stop();
     _passageOver?.cancel();
     _selectionRest?.cancel();
     widget.search.removeListener(_found);
@@ -182,7 +181,7 @@ class _WebPagesState extends State<WebPages> {
       ..scroller.addEventListener(
         'scroll',
         ((web.Event _) {
-          if (!_stack.zooming) motion.scrolled(_stack.top);
+          if (!_stack.zooming && !_stack.closed) motion.scrolled(_stack.top);
         }).toJS,
         quiet,
       )
@@ -281,8 +280,6 @@ class _WebPagesState extends State<WebPages> {
     _stack.goTo(f.page, y: y, across: (from: r.left, to: r.right), glide: true);
   }
 
-  late final _area = AreaPicker(_stack);
-
   /// Shown for a moment, in the way of a place that was searched for.
   ({int page, List<Box> lines})? _passage;
   Timer? _passageOver;
@@ -319,7 +316,7 @@ class _WebPagesState extends State<WebPages> {
 
   void _unselect() {
     if (selectedWords().isNotEmpty) web.window.getSelection()?.removeAllRanges();
-    widget.control.words = const [];
+    widget.control.forgetWords();
   }
 
   /// Copies the words as they stand in the text, and not with a line end after each.
@@ -374,6 +371,18 @@ class _WebPagesState extends State<WebPages> {
   void _turn(int by) => _stack.goTo(_stack.current + by, glide: true);
 
   bool _begun = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (ModalRoute.of(context) case final PaperRoute r) {
+      r.fly = (to) {
+        if (!_stack.ready) return false;
+        _stack.fly(to);
+        return true;
+      };
+    }
+  }
 
   @override
   Widget build(BuildContext context) {

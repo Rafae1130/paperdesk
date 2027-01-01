@@ -22,6 +22,9 @@ enum Behind {
 
   /// Only the ground. Blurred it looks the same, so that is spared.
   ground,
+
+  /// Something else draws the glass; this is only what is on it.
+  drawn,
 }
 
 /// A surface of glass with [child] on it.
@@ -83,6 +86,7 @@ class Glass extends StatelessWidget {
   Widget _faded(Widget child) => opacity == null ? child : Opacity(opacity: opacity!, child: child);
 
   Widget _pane(BorderRadius shape, {required bool solid}) {
+    if (behind == Behind.drawn) return const SizedBox.shrink();
     if (kIsWeb && behind == Behind.pages) {
       return GlassElement(surface: surface, radius: shape.topLeft.x, opacity: opacity ?? 1, solid: solid);
     }

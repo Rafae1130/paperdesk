@@ -12,14 +12,17 @@ import 'package:paperdesk/core/annotation.dart';
 import 'package:paperdesk/main.dart';
 import 'package:paperdesk/ui/glass/glass.dart';
 import 'package:paperdesk/ui/glass/themes.dart';
+import 'package:paperdesk/ui/glass/tool_bar.dart';
 import 'package:paperdesk/ui/page_colours.dart';
-import 'package:paperdesk/ui/glass/library_parts.dart';
 import 'package:paperdesk/ui/page_layer.dart';
 import 'package:paperdesk/ui/page_map.dart';
 import 'package:paperdesk/ui/reader_controller.dart';
 import 'package:pdfrx/pdfrx.dart';
 
 import 'export_test.dart' show makePdf;
+
+/// A tool over the pages, by its name.
+Finder inBar(String name) => find.descendant(of: find.byType(GlassToolBar), matching: find.text(name));
 
 /// The real screens. Tests run with Flutter's own checks on, which the finished app leaves out: a mistake they find may not show there.
 void main() {
@@ -72,11 +75,11 @@ void main() {
     await show(t);
     await t.tap(find.text('One page.pdf'));
     await until(t, () => find.byType(PdfViewer).evaluate().isNotEmpty);
-    await t.tap(find.byTooltip('Pen'));
+    await t.tap(inBar('Pen'));
     await t.pump();
     expect(find.byType(Slider), findsOneWidget, reason: 'the width of the pen');
     await t.tap(find.byTooltip('Back'));
-    await until(t, () => find.byTooltip('Pen').evaluate().isEmpty);
+    await until(t, () => inBar('Pen').evaluate().isEmpty);
     expect(find.text('One page.pdf'), findsOneWidget);
     await t.pump(const Duration(seconds: 3)); // timers of the closed paper
   });
@@ -93,7 +96,7 @@ void main() {
     await t.tap(find.text('One page.pdf'));
     await until(t, () => find.byType(PageLayer).evaluate().isNotEmpty);
     await t.pump(const Duration(seconds: 3));
-    await t.tap(find.byTooltip(tool));
+    await t.tap(inBar(tool));
     await t.pump(const Duration(seconds: 1));
   }
 
@@ -117,6 +120,173 @@ void main() {
     });
   }
 
+  List<Map<String, Object?>> written() => [
+    for (final r in app.store.recs(app.store.docs().single.id))
+      if (!r.deleted && !r.id.startsWith('meta:')) r.data!,
+  ];
+
+  Future<void> tapAt(WidgetTester t, Offset at) async {
+    final g = await down(t, at);
+    await t.pump(const Duration(milliseconds: 60));
+    await g.up(timeStamp: now(t));
+    await t.pump(const Duration(milliseconds: 400));
+    await t.pump(const Duration(milliseconds: 400));
+  }
+
+  Future<void> drag(WidgetTester t, Offset from, Offset by) async {
+    final g = await down(t, from);
+    for (var i = 0; i < 10; i++) {
+      await g.moveBy(by / 10, timeStamp: now(t));
+      await t.pump(const Duration(milliseconds: 16));
+    }
+    await g.up(timeStamp: now(t));
+    await t.pump(const Duration(milliseconds: 300));
+  }
+
+  Future<void> press(WidgetTester t, String button) async {
+    await t.tap(find.text(button).last);
+    await t.pump(const Duration(milliseconds: 400));
+    await t.pump(const Duration(milliseconds: 400));
+  }
+
+  for (final tool in ['Note', 'Text']) {
+    testWidgets('$tool: written, opened again, changed, moved and deleted', (t) async {
+      String words() => t.widget<TextField>(find.byType(TextField)).controller!.text;
+      await openWith(t, tool);
+      const at = Offset(600, 400), on = Offset(606, 408);
+      await tapAt(t, at);
+      await t.enterText(find.byType(TextField), 'My first words');
+      await press(t, 'Add');
+      expect(written().single.toString(), contains('My first words'));
+      expect(find.text('Drag to move'), findsOneWidget, reason: 'chosen, and the tool is put away');
+      expect(find.byType(AlertDialog), findsNothing);
+
+      // By a tap on it, once it is chosen; by a tap with the tool still in the hand, which must not make a second one.
+      await tapAt(t, on);
+      expect(words(), 'My first words');
+      await press(t, 'Cancel');
+      await t.tap(inBar(tool));
+      await t.pump(const Duration(seconds: 1));
+      await tapAt(t, on);
+      expect(words(), 'My first words');
+      await t.enterText(find.byType(TextField), 'Other words');
+      await press(t, 'Save');
+      expect(written().single.toString(), contains('Other words'));
+
+      final before = written().single.toString();
+      await drag(t, on, const Offset(90, 60));
+      await t.pump(const Duration(seconds: 1));
+      expect(written().single.toString(), isNot(before), reason: 'moved');
+      await press(t, 'Edit');
+      expect(words(), 'Other words');
+      await press(t, 'Delete');
+      expect(written(), isEmpty);
+      await t.pump(const Duration(seconds: 3));
+    });
+  }
+
+  testWidgets('a note that another device changed or deleted while its words were being written here', (t) async {
+    await openWith(t, 'Note');
+    await tapAt(t, const Offset(600, 400));
+    await t.enterText(find.byType(TextField), 'Words');
+    await press(t, 'Add');
+    final doc = app.store.docs().single.id, store = app.store;
+    final id = store.recs(doc).singleWhere((r) => !r.id.startsWith('meta:')).id;
+    Map<String, Object?> there(Map<String, Object?> changes) => {...store.rec(doc, id)!.data!, ...changes};
+
+    Future<void> meanwhile(Map<String, Object?>? data, String words, String button) async {
+      await press(t, 'Edit');
+      await t.enterText(find.byType(TextField), words);
+      store.put(doc, id, data);
+      await t.pump(const Duration(milliseconds: 100));
+      await press(t, button);
+    }
+
+    await meanwhile(
+      there({
+        'a': [50, 60],
+      }),
+      'Words from here',
+      'Save',
+    );
+    expect(written().single['a'], [50, 60], reason: 'it stays where it was moved to');
+    expect(written().single['t'], 'Words from here');
+    await meanwhile(there({'t': 'Words from there'}), 'More from here', 'Save');
+    expect(written().single['t'], 'More from here\n\nWords from there');
+    await meanwhile(
+      there({'t': 'From there\n\nMore from here\n\nWords from there'}),
+      'More from here\n\nA third',
+      'Save',
+    );
+    expect(written().single['t'], 'More from here\n\nA third\n\nFrom there', reason: 'nothing twice');
+    await meanwhile(there({'t': 'New words from there'}), 'not needed', 'Delete');
+    expect(written().single['t'], 'New words from there', reason: 'words that were never seen here are not deleted');
+    await meanwhile(null, 'Still wanted', 'Save');
+    expect(written().single['t'], 'Still wanted', reason: 'what was just written is not thrown away');
+    await t.pump(const Duration(seconds: 5));
+  });
+
+  for (final tool in [Tool.pen, Tool.askFigure, Tool.askWords]) {
+    testWidgets('two fingers move and zoom the page with the tool ${tool.name}, and leave nothing behind', (t) async {
+      ReaderController.stylusSeen = false;
+      await openWith(t, 'Pen');
+      final reader = t.widget<PageLayer>(find.byType(PageLayer).first).reader, got = <int>[];
+      reader.onAsked = (page, lines, text) => got.add(page);
+      reader.tool = tool;
+      await t.pump();
+      Rect page() => t.getRect(find.byType(PageLayer).first);
+      final before = page();
+      final a = await down(t, const Offset(560, 400));
+      await t.pump(const Duration(milliseconds: 40));
+      final b = await down(t, const Offset(720, 400));
+      for (var i = 0; i < 20; i++) {
+        await a.moveBy(const Offset(-6, -4), timeStamp: now(t));
+        await b.moveBy(const Offset(6, -4), timeStamp: now(t));
+        await t.pump(const Duration(milliseconds: 16));
+      }
+      await a.up(timeStamp: now(t));
+      await b.up(timeStamp: now(t));
+      await t.pump(const Duration(seconds: 1));
+      expect(page().width, greaterThan(before.width * 1.5), reason: 'zoomed');
+      expect([...written(), ...got], isEmpty);
+      expect(reader.tool, tool);
+      // One finger draws as before.
+      await drag(t, const Offset(500, 300), const Offset(200, 90));
+      await t.pump(const Duration(seconds: 1));
+      await until(t, () => written().length + got.length == 1); // the words of a page take a moment
+      await t.pump(const Duration(seconds: 5));
+    });
+  }
+
+  testWidgets('a figure and words are marked for a question, and the tool from before is back', (t) async {
+    await openWith(t, 'Pen');
+    final reader = t.widget<PageLayer>(find.byType(PageLayer).first).reader;
+    final page = t.getRect(find.byType(PageLayer).first), got = <(int, int, String)>[];
+    final hear = reader.onAsked;
+    expect(hear, isNotNull, reason: 'the chat listens');
+    reader.onAsked = (page, lines, text) => got.add((page, lines.length, text));
+    ReaderController.stylusSeen = true; // with a pen in use, a finger marks all the same
+    addTearDown(() => ReaderController.stylusSeen = false);
+    reader.tool = Tool.askFigure;
+    await t.pump();
+    expect(find.textContaining('Draw a box around the figure'), findsOneWidget);
+    await drag(t, page.topLeft + const Offset(100, 100), const Offset(4, 3)); // next to nothing
+    await t.pump(const Duration(milliseconds: 100));
+    expect((got.length, reader.tool), (0, Tool.askFigure));
+    await drag(t, page.topLeft + const Offset(100, 100), const Offset(200, 120));
+    await t.pump(const Duration(milliseconds: 100));
+    expect(got, [(1, 1, '')]);
+    expect(reader.tool, Tool.pen);
+    expect(written(), isEmpty, reason: 'nothing is drawn on the page');
+
+    reader.tool = Tool.askWords;
+    await t.pump();
+    await t.tap(find.text('Cancel'));
+    await t.pump();
+    expect(reader.tool, Tool.pen);
+    await t.pump(const Duration(seconds: 3));
+  });
+
   testWidgets('a hand that comes down after the pen does not disturb its tap', (t) async {
     await openWith(t, 'Note');
     final pen = await down(t, const Offset(600, 400), PointerDeviceKind.stylus);
@@ -127,6 +297,59 @@ void main() {
     await hand.up(timeStamp: now(t));
     await t.pump(const Duration(seconds: 1));
     expect(find.byType(AlertDialog), findsOneWidget);
+  });
+
+  testWidgets('a finger that touches the page while the pen writes takes nothing away from it', (t) async {
+    await openWith(t, 'Pen');
+    final pen = await down(t, const Offset(400, 300), PointerDeviceKind.stylus);
+    Future<void> write() async {
+      for (var n = 0; n < 20; n++) {
+        await pen.moveBy(const Offset(4, 1), timeStamp: now(t));
+        await t.pump(const Duration(milliseconds: 16));
+      }
+    }
+
+    await write();
+    final hand = await down(t, const Offset(700, 420));
+    await t.pump(const Duration(milliseconds: 200));
+    await write();
+    await hand.up(timeStamp: now(t));
+    await write();
+    await pen.up(timeStamp: now(t));
+    await t.pump(const Duration(seconds: 1));
+    final page = t.widget<PageLayer>(find.byType(PageLayer).first).reader.onPage(1);
+    expect(page, hasLength(1));
+    final wide = page.single.bounds.width, scale = t.getSize(find.byType(PageLayer).first).width / 400;
+    expect(wide * scale, closeTo(240, 12), reason: 'the line is there from its beginning to its end');
+    await t.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('a note is changed or deleted by another device while it is being moved here', (t) async {
+    await openWith(t, 'Note');
+    await tapAt(t, const Offset(600, 400));
+    await t.enterText(find.byType(TextField), 'Words');
+    await press(t, 'Add');
+    final store = app.store, doc = store.docs().single.id;
+    final id = store.recs(doc).singleWhere((r) => !r.id.startsWith('meta:')).id, from = written().single['a'];
+    Future<void> moveWhile(Map<String, Object?>? data) async {
+      final finger = await down(t, const Offset(606, 408));
+      for (var n = 0; n < 10; n++) {
+        await finger.moveBy(const Offset(5, 4), timeStamp: now(t));
+        await t.pump(const Duration(milliseconds: 16));
+      }
+      store.put(doc, id, data); // nobody has been told of it when the finger lifts
+      await finger.up(timeStamp: now(t));
+      await t.pump(const Duration(seconds: 1));
+    }
+
+    await moveWhile({...store.rec(doc, id)!.data!, 't': 'Words from there'});
+    expect(written().single['t'], 'Words from there');
+    expect(written().single['a'], isNot(from), reason: 'and moved');
+    store.put(doc, id, {...store.rec(doc, id)!.data!, 'a': from});
+    await t.pump(const Duration(milliseconds: 100));
+    await moveWhile(null);
+    expect(written(), isEmpty);
+    await t.pump(const Duration(seconds: 3));
   });
 
   testWidgets('the pen writes while the hand rests, again and again', (t) async {
@@ -343,7 +566,7 @@ void main() {
     await t.tap(find.byTooltip('Back'));
     await t.pump();
     await t.pump(const Duration(seconds: 1));
-    expect(find.byTooltip('Pen'), findsNothing);
+    expect(inBar('Pen'), findsNothing);
     expect(marks(), isEmpty);
     await until(t, () => marks().isNotEmpty);
     expect(marks().map((m) => m['t']), ['Hello']);
@@ -388,7 +611,7 @@ void main() {
     await show(t);
     await t.tap(find.text('One page.pdf'));
     await until(t, () => find.textContaining('Could not open this paper').evaluate().isNotEmpty);
-    await until(t, () => find.byTooltip('Pen').evaluate().isEmpty);
+    await until(t, () => inBar('Pen').evaluate().isEmpty);
     await t.pumpAndSettle(const Duration(seconds: 1));
   });
 
@@ -412,20 +635,20 @@ void main() {
     expect(find.text('Connect Google Drive'), findsNothing);
   });
 
-  testWidgets('the switch changes the library at once, and a device set to dark changes nothing', (t) async {
-    t.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
-    addTearDown(t.platformDispatcher.clearPlatformBrightnessTestValue);
-    await show(t);
-    GlassLook look() => GlassLook.of(t.element(find.byType(PlacesPanel)));
-    expect(look(), GlassLook.light);
-    await t.tap(find.text('Less movement and glass'));
-    await t.pump();
-    expect(look(), GlassLook.plain);
-    expect(MediaQuery.disableAnimationsOf(t.element(find.byType(PlacesPanel))), isTrue);
-    expect(app.store.kv('less_glass'), '1');
-    await t.tap(find.text('Less movement and glass'));
-    await t.pump();
-    expect(look(), GlassLook.light);
+  testWidgets('over a paper in a narrow window the themes are in the menu of the cloud, connected or not', (t) async {
+    await openWith(t, 'Note');
+    expect(find.byTooltip('Theme'), findsOneWidget);
+    t.view.physicalSize = const Size(500, 800);
+    await t.pumpAndSettle();
+    expect(find.byTooltip('Theme'), findsNothing);
+    await t.tap(find.byTooltip('Only on this device. Connect Google Drive'));
+    await t.pumpAndSettle();
+    expect(find.text('Connect Google Drive'), findsOneWidget);
+    expect(find.text('Sync now'), findsNothing);
+    await t.tap(find.text('Theme'));
+    await t.pumpAndSettle();
+    expect(find.byType(ThemeSample), findsNWidgets(AppTheme.all.length));
+    await t.pump(const Duration(seconds: 3));
   });
 
   test('a dark theme turns scans, also those with words behind them, but neither figures nor dark slides', () async {
@@ -468,16 +691,16 @@ void main() {
     expect(find.byType(TextField), findsOneWidget);
     final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
     addTearDown(mouse.removePointer);
-    await mouse.addPointer(location: t.getCenter(find.byTooltip('Pen')));
+    await mouse.addPointer(location: t.getCenter(find.byTooltip('List of marks')));
     await t.pump(const Duration(seconds: 2));
     await t.pump(const Duration(milliseconds: 500)); // fully shown, as one that is still coming can go at once
-    expect(find.text('Pen'), findsNWidgets(2), reason: 'the tool and its hint');
+    expect(find.text('List of marks'), findsOneWidget, reason: 'the hint of the button');
     await t.sendKeyEvent(LogicalKeyboardKey.escape);
     for (var i = 0; i < 20; i++) {
       await t.pump(const Duration(milliseconds: 16));
     }
     expect(find.byType(TextField), findsNothing, reason: 'the search is closed by the first press');
-    expect(find.text('Pen'), findsOneWidget, reason: 'and so is the hint');
+    expect(find.text('List of marks'), findsNothing, reason: 'and so is the hint');
     await t.pump(const Duration(seconds: 2));
   });
 
@@ -485,7 +708,7 @@ void main() {
     await show(t);
     unawaited(
       showDialog<void>(
-        context: t.element(find.byType(PlacesPanel)),
+        context: t.element(find.text('All papers')),
         builder: (_) => const AlertDialog(
           title: Tooltip(message: 'A hint', child: Text('A window')),
         ),
@@ -508,7 +731,7 @@ void main() {
 
   testWidgets('Escape does nothing any more if what it was for is gone before the hint is', (t) async {
     await show(t);
-    final place = t.element(find.byType(PlacesPanel));
+    final place = t.element(find.text('All papers'));
     void open(String name) => unawaited(
       showDialog<void>(
         context: place,
@@ -539,16 +762,17 @@ void main() {
   testWidgets('a theme is chosen in the library or over a paper, and kept', (t) async {
     await show(t);
     GlassLook look(Finder f) => GlassLook.of(t.element(f));
-    await t.tap(find.byTooltip('Black'));
+    t.platformDispatcher.platformBrightnessTestValue = Brightness.dark; // a device set to dark changes nothing
+    addTearDown(t.platformDispatcher.clearPlatformBrightnessTestValue);
+    await t.pump();
+    expect(look(find.text('All papers')), GlassLook.light);
+    await t.tap(find.byTooltip('Theme'));
     await t.pumpAndSettle();
-    expect(look(find.byType(PlacesPanel)).page, AppTheme.of('black').page);
-    expect(Theme.of(t.element(find.byType(PlacesPanel))).brightness, Brightness.dark);
+    await t.tap(find.text('Black'));
+    await t.pumpAndSettle();
+    expect(look(find.text('All papers')).page, AppTheme.of('black').page);
+    expect(Theme.of(t.element(find.text('All papers'))).brightness, Brightness.dark);
     expect(app.store.kv('theme'), 'black');
-    await t.tap(find.text('Less movement and glass'));
-    await t.pumpAndSettle();
-    expect(look(find.byType(PlacesPanel)), AppTheme.of('black').look(less: true));
-    await t.tap(find.text('Less movement and glass'));
-    await t.pumpAndSettle();
 
     await t.tap(find.text('One page.pdf'));
     await until(t, () => find.byType(PdfViewer).evaluate().isNotEmpty);
@@ -565,18 +789,18 @@ void main() {
 
     await t.pumpWidget(const SizedBox());
     await show(t);
-    expect(look(find.byType(PlacesPanel)).page, AppTheme.of('cyan').page);
+    expect(look(find.text('All papers')).page, AppTheme.of('cyan').page);
     await t.pump(const Duration(seconds: 2)); // the reader's own clock, for papers that open slowly
   });
 
   testWidgets('the page and the number of pages are there from the start', (t) async {
-    await openWith(t, 'Read and select');
+    await openWith(t, 'Read');
     expect(find.textContaining(RegExp(r'^1 / \d+$')), findsOneWidget);
     await t.pump(const Duration(seconds: 3));
   });
 
   testWidgets('a notch of the wheel moves the page by all of it, gliding', (t) async {
-    await openWith(t, 'Read and select');
+    await openWith(t, 'Read');
     final viewer = t.widget<PdfViewer>(find.byType(PdfViewer)).controller!;
     double top() => viewer.visibleRect.top * viewer.currentZoom;
     final from = top();

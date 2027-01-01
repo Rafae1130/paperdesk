@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'glass.dart';
 import 'spring.dart';
+import 'springy.dart';
 
 /// A menu of glass that grows out of its button. Used like a [PopupMenuButton], with the same entries.
 class GlassMenuButton<T> extends StatelessWidget {
@@ -149,7 +150,7 @@ class _GlassMenuRoute<T> extends PopupRoute<T> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: items,
+                        children: [for (final i in items) i is PopupMenuDivider ? i : Springy(child: i)],
                       ),
                     ),
                   ),

@@ -10,6 +10,29 @@ import 'package:web/web.dart' as web;
 
 import 'already_open.dart';
 
+/// What the user's other devices call this one. A browser does not tell the name its owner gave it.
+String deviceName() {
+  final nav = web.window.navigator, says = nav.userAgent;
+  // An iPad says that it is a Mac, but no Mac has a touch screen.
+  if (says.contains('iPad') || says.contains('Macintosh') && nav.maxTouchPoints > 1) return 'iPad';
+  if (says.contains('iPhone')) return 'iPhone';
+  String first(Map<String, String> names, String other) =>
+      names.entries.where((e) => says.contains(e.key)).firstOrNull?.value ?? other;
+  final browser = first(const {
+    'Edg/': 'Edge',
+    'Firefox/': 'Firefox',
+    'Chrome/': 'Chrome',
+    'Safari/': 'Safari',
+  }, 'Browser');
+  final on = first(const {
+    'Windows': 'Windows',
+    'Android': 'Android',
+    'Macintosh': 'Mac',
+    'Linux': 'Linux',
+  }, 'a computer');
+  return '$browser on $on';
+}
+
 /// The library is a database file inside the browser's own storage; there are no folders, so the root is a mere prefix.
 Future<({CommonDatabase db, String root})> openLibrary(String? dataDir) async {
   // The browser frees the lock when this tab goes away.

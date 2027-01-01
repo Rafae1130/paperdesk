@@ -1,5 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- For the live line. WebRTC asks for the network's state, and ends the whole app if it may not. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <!-- No backup by Android: the library is in Google Drive, and the sign-in must not leave the device. -->
     <application
         android:label="Paperdesk"

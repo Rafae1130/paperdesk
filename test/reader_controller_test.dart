@@ -4,8 +4,19 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:paperdesk/core/annotation.dart';
 import 'package:paperdesk/core/records.dart';
 import 'package:paperdesk/core/store.dart';
+import 'package:paperdesk/ui/page_map.dart';
 import 'package:paperdesk/ui/reader_controller.dart';
+import 'package:pdfrx/pdfrx.dart';
 import 'package:sqlite3/sqlite3.dart';
+
+class _Page extends Fake implements PdfPage {
+  @override
+  double get width => 600;
+  @override
+  double get height => 800;
+  @override
+  PdfPageRotation get rotation => PdfPageRotation.none;
+}
 
 /// The reader shows an edit without reading the paper's marks again. It must always look as if it had.
 void main() {
@@ -113,6 +124,110 @@ void main() {
     ]);
     await Future<void>.delayed(Duration.zero);
     expect(reader.all.map((a) => a.id), ['mine', 'new']);
+  });
+
+  test('undo and redo leave alone what another device has made of a mark since', () async {
+    final reader = ReaderController(store, doc);
+    addTearDown(reader.dispose);
+    var kept = 0;
+    reader.onKept = () => kept++;
+    Note note(String text) => Note(id: 'n', page: 1, color: 1, at: (x: 10, y: 10), text: text);
+    String? words() => store.rec(doc, 'n')?.data?['t'] as String?;
+    var n = 0;
+    void there(Map<String, Object?>? data) => store.merge(doc, [
+      Rec('n', '900000000000${n++}-000001-other', data, seen: {store.device: '99'}),
+    ]);
+
+    reader.add(note('here'));
+    there(note('here, and much more from there').toJson());
+    reader.undo();
+    expect((words(), kept), ('here, and much more from there', 1));
+    expect((reader.canUndo, reader.canRedo), (false, false));
+
+    reader.update(note('changed'));
+    reader.undo();
+    expect((words(), kept), ('here, and much more from there', 1));
+    there(note('once more').toJson());
+    reader.redo();
+    expect((words(), kept), ('once more', 2));
+
+    // Also if it looks the same again.
+    reader.update(note('mine'));
+    there(note('theirs').toJson());
+    there(note('mine').toJson());
+    reader.undo();
+    expect((words(), kept), ('mine', 3));
+
+    // Of several marks at once, those that are free.
+    reader.add(const Note(id: 'm', page: 1, color: 1, at: (x: 10, y: 10), text: 'x'));
+    reader.remove([reader.current(note(''))!, const Note(id: 'm', page: 1, color: 1, at: (x: 10, y: 10), text: 'x')]);
+    there(note('back again').toJson());
+    reader.undo();
+    expect((words(), store.rec(doc, 'm')!.data!['t'], kept), ('back again', 'x', 4));
+    reader.redo();
+    expect((words(), store.rec(doc, 'm')!.deleted, kept), ('back again', true, 4));
+  });
+
+  test('the eraser leaves what another device has changed since it went over it', () {
+    final reader = ReaderController(store, doc);
+    addTearDown(reader.dispose);
+    Note note(String id, [String text = 'old']) => Note(id: id, page: 1, color: 1, at: (x: 10, y: 10), text: text);
+    reader
+      ..add(note('a'))
+      ..add(note('b'));
+    var kept = 0;
+    reader.onKept = () => kept++;
+    final gone = reader.onPage(1);
+    store.merge(doc, [
+      Rec('a', '9000000000000-000001-other', note('a', 'much more').toJson(), seen: {store.device: '99'}),
+    ]);
+    reader.erase(gone);
+    expect((reader.all.map((a) => '${a.id} ${(a as Note).text}').join(), kept), ('a much more', 1));
+  });
+
+  test('a text with words from two devices is measured as soon as the page is known', () async {
+    final reader = ReaderController(store, doc);
+    addTearDown(reader.dispose);
+    const text = TextBox(
+      id: 't',
+      page: 1,
+      color: 1,
+      box: Box(500, 20, 510, 30),
+      text: 'many words in it',
+      fontSize: 12,
+    );
+    store.put(doc, 't', {...text.toJson(), 'u': true});
+    store.put(doc, 'u', {...text.toJson(), 'u': true});
+    await pumpEventQueue();
+    expect(reader.onPage(1).map((a) => a.bounds.r), [510, 510]);
+    reader.mapOf = (_) => PageMap.points(_Page());
+    expect(reader.all.map((a) => a.bounds.r), everyElement(allOf(greaterThan(510), lessThanOrEqualTo(600))));
+    expect(identical(reader.onPage(1), reader.onPage(1)), isTrue);
+    expect(identical(reader.current(text), reader.onPage(1).first), isTrue, reason: 'it is moved from where it shows');
+    store.put(doc, 't', {...text.toJson(), 't': 'many more words in it', 'u': true}); // and nobody was told yet
+    expect((reader.current(text)! as TextBox).measured, isTrue);
+    store.put(doc, 't', null);
+    await pumpEventQueue();
+    expect(reader.onPage(1).map((a) => a.id), ['u'], reason: 'the deleted one is not measured back');
+    final shown = reader.onPage(1).single as TextBox;
+    reader.update(shown.recoloured(2));
+    expect(store.rec(doc, 'u')!.data!.containsKey('u'), isFalse);
+    reader.undo();
+    expect((reader.onPage(1).single as TextBox).box.toJson(), shown.box.toJson());
+  });
+
+  test('a new colour keeps the words that have just come', () {
+    final reader = ReaderController(store, doc);
+    addTearDown(reader.dispose);
+    const note = Note(id: 'n', page: 1, color: 1, at: (x: 10, y: 10), text: 'old');
+    reader
+      ..add(note)
+      ..select(note);
+    store.merge(doc, [
+      Rec('n', '9000000000000-000001-other', note.withText('new').toJson(), seen: {store.device: '99'}),
+    ]); // and nobody was told yet
+    reader.pickColour(ReaderController.inkColours[2]);
+    expect(store.rec(doc, 'n')!.data, {...note.withText('new').toJson(), 'c': ReaderController.inkColours[2]});
   });
 
   test('a stroke shows at once, and the page not touched keeps its list', () {

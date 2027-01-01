@@ -20,6 +20,8 @@ import 'drive/drive_remote.dart';
 import 'drive/google_auth.dart';
 import 'drive/web_auth.dart';
 import 'platform/platform.dart';
+import 'live/live_papers.dart';
+import 'live/wire.dart';
 import 'pdf_schedule.dart';
 import 'sync_schedule.dart';
 
@@ -90,9 +92,10 @@ class AppServices {
       base: _driveServer,
       inChunks: !kIsWeb,
     );
-    final engine = _engine ??= SyncEngine(store, remote, onProblem: (m) => sync.problem = m);
+    final engine = _engine ??= SyncEngine(store, remote, onProblem: (m) => sync.problem = m)..onLive = live.heard;
     pdfs.begin(DrivePdfs(store, remote, engine, pdfDir, isOpen: pdfs.isOpen, opens: _opens));
     sync.begin(engine);
+    live.begin(remote);
   }
 
   static Future<AppServices> start(Options o) async {
@@ -100,6 +103,7 @@ class AppServices {
     final app = AppServices._(Store(db), root, path.join(root, 'pdfs'), o.driveServer, o.pdfIdle);
     app._tidy().ignore();
     app.chats = app._makeChats(o);
+    app.sync.awaited = () => app.live.awaited;
     if (kIsWeb) {
       if (app.store.kv(_webSignedIn) != null) app._syncWith(app._web.accessToken);
     } else if (o.driveServer != null) {
@@ -150,6 +154,9 @@ class AppServices {
 
   /// Puts the marks into the PDFs in Drive.
   late final pdfs = PdfSchedule(store, sync, idle: _pdfIdle);
+
+  /// Takes marks straight to the user's other devices on the same network.
+  late final live = LivePapers(store, wire: RtcWire.new, name: deviceName(), hurry: sync.hurry);
 
   late final _shelf = PdfShelf(store, pdfDir);
 
@@ -226,6 +233,7 @@ class AppServices {
 
   void dispose() {
     chats.dispose();
+    live.dispose();
     pdfs.close();
     sync.close();
     store.close();

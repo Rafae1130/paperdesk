@@ -13,7 +13,9 @@ import '../drive/web_auth.dart';
 import '../sync_schedule.dart';
 import 'glass/glass.dart';
 import 'glass/glass_menu.dart';
+import 'glass/themes.dart';
 import 'message.dart';
+import 'near_devices.dart';
 
 /// Whether edits have reached the cloud, for one paper or for the whole library without [docId], and a button to sync now.
 class SyncBadge extends StatelessWidget {
@@ -21,13 +23,14 @@ class SyncBadge extends StatelessWidget {
   final AppServices app;
   final String? docId;
 
-  /// Without it, "Sync now" is only in the menu.
+  /// Without it, "Sync now" and the devices nearby are only in the menu.
   final bool button;
 
   @override
   Widget build(BuildContext context) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
+      if (button) NearDevicesButton(app: app),
       if (button) _SyncButton(app: app),
       ValueListenableBuilder(
         valueListenable: app.sync.state,
@@ -59,7 +62,10 @@ class SyncBadge extends StatelessWidget {
   }
 
   Widget _button(BuildContext context, SyncState state, IconData icon, String text) {
-    if (state == SyncState.off || state == SyncState.signedOut) {
+    // Over a paper in a narrow window there is no room for the button with the themes.
+    final off = state == SyncState.off || state == SyncState.signedOut;
+    final theme = docId != null && MediaQuery.sizeOf(context).width < ThemeButton.room;
+    if (off && !theme) {
       return IconButton(tooltip: text, icon: Icon(icon), onPressed: () => connectDrive(context, app));
     }
     return GlassMenuButton<VoidCallback>(
@@ -72,8 +78,18 @@ class SyncBadge extends StatelessWidget {
         if (app.sync.last case final t?)
           PopupMenuItem(enabled: false, child: Text('Last synced at ${TimeOfDay.fromDateTime(t).format(context)}')),
         const PopupMenuDivider(),
-        PopupMenuItem(value: () => app.sync.atOnce().ignore(), child: const Text('Sync now')),
-        PopupMenuItem(value: () => connectDrive(context, app), child: const Text('Sign in to Google again')),
+        if (!off) PopupMenuItem(value: () => app.sync.atOnce().ignore(), child: const Text('Sync now')),
+        if (!off && !button)
+          PopupMenuItem(value: () => showNearDevices(context, app), child: const Text('Devices on this network')),
+        if (theme)
+          PopupMenuItem(
+            value: () => chooseTheme(context, behind: Behind.pages),
+            child: const Text('Theme'),
+          ),
+        PopupMenuItem(
+          value: () => connectDrive(context, app),
+          child: Text(state == SyncState.off ? 'Connect Google Drive' : 'Sign in to Google again'),
+        ),
       ],
     );
   }

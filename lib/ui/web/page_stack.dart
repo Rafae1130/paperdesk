@@ -3,6 +3,7 @@ import 'dart:js_interop';
 import 'dart:math' as math;
 import 'dart:ui' show Offset, Rect, Size;
 
+import 'package:flutter/widgets.dart' show WidgetsBinding;
 import 'package:pdfrx/pdfrx.dart';
 import 'package:web/web.dart' as web;
 
@@ -12,7 +13,8 @@ import '../reader_controller.dart';
 import 'marks_view.dart';
 import 'page_pictures.dart';
 import 'page_places.dart';
-import '../glass/web/glass_element.dart' show cssColour;
+import '../glass/genie.dart';
+import '../glass/web/glass_element.dart' show cssColour, cssMatrix;
 import '../page_colours.dart';
 import 'words_view.dart';
 
@@ -143,11 +145,59 @@ class PageStack {
     _closed = true;
     _closing?.cancel();
     _watch.disconnect();
+    if (!_flying) _empty();
+  }
+
+  void _empty() {
     for (final s in sheets.values) {
       s.pictures.drop();
     }
     sheets.clear();
     root.textContent = '';
+  }
+
+  bool _flying = false;
+
+  /// The paper is being closed: takes the pages out of the app, where they stay as they are on the screen, and lets the browser draw them
+  /// into the place that [to] tells once the library is there again. So the app, which has enough to do with that, need not draw the way.
+  void fly(Rect Function() to) {
+    _flying = true;
+    final r = frame.getBoundingClientRect(), x = left, y = top;
+    for (var e = root.firstElementChild; e != null; e = e.nextElementSibling) {
+      if (e != scroller) (e as web.HTMLElement).style.display = 'none';
+    }
+    frame.style.cssText =
+        'position: fixed; left: ${r.left}px; top: ${r.top}px; width: ${r.width}px; height: ${r.height}px; z-index: 9; overflow: hidden; '
+        'pointer-events: none; transform-origin: 0 0; border-radius: 16px; will-change: transform';
+    web.document.body!.append(frame);
+    // An element that is moved begins at its top again.
+    scroller
+      ..scrollLeft = x
+      ..scrollTop = y;
+    final there = Rect.fromLTWH(r.left, r.top, r.width, r.height), frames = WidgetsBinding.instance;
+    void land() {
+      if (!_flying) return;
+      _flying = false;
+      frame.remove();
+      _empty();
+    }
+
+    frames.endOfFrame.then((_) => frames.endOfFrame).then((_) {
+      final goal = to(), steps = genieTime.inMilliseconds * 60 ~/ 1000;
+      final way = [
+        for (var i = 0; i <= steps; i++)
+          {'transform': cssMatrix(genie(there, goal, i / steps), there.topLeft), 'opacity': genieShown(i / steps)},
+      ];
+      frame
+          .animate(
+            way.jsify()! as JSObject,
+            web.KeyframeAnimationOptions(duration: genieTime.inMilliseconds.toJS, easing: 'linear', fill: 'forwards'),
+          )
+          .onfinish = ((
+        web.Event _,
+      ) => land()).toJS;
+      Timer(genieTime + const Duration(milliseconds: 300), land); // should the browser not tell
+    });
   }
 
   // Size and zoom
