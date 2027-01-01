@@ -1,0 +1,559 @@
+/// The local library. Every edit is committed here first; the network is never waited for.
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
+
+import 'package:sqlite3/common.dart';
+
+import 'drive_pdf.dart';
+import 'fingerprint.dart';
+import 'folders.dart';
+import 'pdf_contents.dart';
+import 'records.dart';
+import 'remote.dart';
+
+/// Record IDs for facts about the paper itself; any other ID is an annotation.
+abstract final class Meta {
+  static const title = 'meta:title';
+
+  /// The paper's folder: its name for the versions that know nothing else, and its number. See [Folders].
+  static const folder = 'meta:folder';
+  static const tags = 'meta:tags';
+  static const favourite = 'meta:fav';
+  static const lastPage = 'meta:page';
+  static const trashed = 'meta:trashed';
+
+  static bool isMeta(String recId) => recId.startsWith('meta:');
+}
+
+/// Where a paper stands between this device and the cloud.
+enum DocState {
+  /// Deleted in the cloud, and kept here.
+  gone,
+
+  /// Something of it, or all, has not been sent yet.
+  waiting,
+  synced,
+}
+
+class Doc {
+  Doc._(Row r)
+    : id = r['id'] as String,
+      remoteId = r['remote_id'] as String?,
+      fileName = r['name'] as String,
+      size = r['size'] as int?,
+      driveMd5 = r['md5'] as String?,
+      base = _digest(r['base_size'], r['base_md5']),
+      file = _digest(r['file_size'], r['file_md5']),
+      gotMd5 = r['got_md5'] as String?,
+      refusedMd5 = r['refused_md5'] as String?,
+      printed = r['printed'] == null ? const {} : (jsonDecode(r['printed'] as String) as Map).cast(),
+      path = r['path'] as String?,
+      uploaded = r['uploaded'] == 1,
+      remoteTrashed = r['remote_trashed'] == 1,
+      remoteGone = r['remote_gone'] == 1,
+      remoteName = r['remote_name'] as String?,
+      editSeq = r['edit_seq'] as int,
+      pushedSeq = r['pushed_seq'] as int,
+      notesId = r['notes_id'] as String?;
+
+  final String id, fileName;
+  final String? remoteId, remoteName, notesId;
+
+  /// The PDF on this device, or null when only its entry is known here.
+  final String? path;
+
+  // Three things that may differ: the paper itself, what this device has stored, and what lies in Drive now.
+
+  /// The paper without marks of Paperdesk that are in the file (see pdf_contents.dart). Which paper this is goes by it. Null until this
+  /// device has seen the PDF, or the cloud has told.
+  final Fingerprint? base;
+
+  /// What lies at [path]: the base, or the whole file where nothing can be taken out of it. Null if a version from before 2027 put it
+  /// there, until it is opened again.
+  final Fingerprint? file;
+
+  /// The PDF in Drive; before it is uploaded, the one that will be.
+  final String? driveMd5;
+  final int? size;
+
+  /// The PDF in Drive that [file] came from.
+  final String? gotMd5;
+
+  /// One in Drive that cannot be opened.
+  final String? refusedMd5;
+
+  /// Marks that are in the pages of [file] already, so they must not be drawn again; with their clocks where the file tells them.
+  final Map<String, String?> printed;
+  final bool uploaded, remoteTrashed, remoteGone;
+  final int editSeq, pushedSeq;
+
+  DocState get state => remoteGone
+      ? DocState.gone
+      : uploaded && editSeq <= pushedSeq
+      ? DocState.synced
+      : DocState.waiting;
+
+  bool get pending => state == DocState.waiting;
+
+  /// Which paper this is, by what is in it: the same on all devices, which each have IDs of their own.
+  String get content => base?.md5 ?? file?.md5 ?? driveMd5 ?? id;
+
+  /// Its PDF is on this device.
+  bool get isHere => path != null;
+
+  /// Drive has another PDF than the one this device has stored.
+  bool get outdated => isHere && file != null && driveMd5 != null && driveMd5 != gotMd5;
+
+  static Fingerprint? _digest(Object? size, Object? md5) =>
+      size is int && md5 is String ? (size: size, md5: md5) : null;
+
+  /// Something waits, and this device has what it takes to send it.
+  bool get canSend => pending && (uploaded || isHere);
+}
+
+class Store {
+  Store(this._db, {int Function()? now}) : _now = now ?? (() => DateTime.now().millisecondsSinceEpoch) {
+    _db.execute('PRAGMA journal_mode = WAL');
+    // An edit reported as saved must survive a power cut.
+    _db.execute('PRAGMA synchronous = FULL');
+    _db.execute('''
+      CREATE TABLE IF NOT EXISTS docs(
+        id TEXT PRIMARY KEY, remote_id TEXT UNIQUE, name TEXT NOT NULL, size INTEGER, md5 TEXT, path TEXT,
+        uploaded INTEGER NOT NULL DEFAULT 0, remote_trashed INTEGER NOT NULL DEFAULT 0,
+        remote_gone INTEGER NOT NULL DEFAULT 0, remote_name TEXT,
+        edit_seq INTEGER NOT NULL DEFAULT 0, pushed_seq INTEGER NOT NULL DEFAULT 0, notes_id TEXT) STRICT;
+      CREATE TABLE IF NOT EXISTS recs(
+        doc TEXT NOT NULL, id TEXT NOT NULL, clock TEXT NOT NULL, data TEXT,
+        PRIMARY KEY(doc, id)) STRICT, WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS notes_files(remote_id TEXT PRIMARY KEY, version TEXT NOT NULL) STRICT;
+      CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT) STRICT;
+      CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, reads INTEGER NOT NULL) STRICT;
+    ''');
+    // Libraries made by earlier versions lack these. An earlier version can still use a library that has them.
+    for (final (table, column, type) in const [
+      ('notes_files', 'md5', 'TEXT'),
+      ('docs', 'base_size', 'INTEGER'),
+      ('docs', 'base_md5', 'TEXT'),
+      ('docs', 'file_size', 'INTEGER'),
+      ('docs', 'file_md5', 'TEXT'),
+      ('docs', 'got_md5', 'TEXT'),
+      ('docs', 'refused_md5', 'TEXT'),
+      ('docs', 'printed', 'TEXT'),
+    ]) {
+      if (!_db.select('PRAGMA table_info($table)').any((c) => c['name'] == column)) {
+        _db.execute('ALTER TABLE $table ADD COLUMN $column $type');
+      }
+    }
+    var device = kv('device');
+    if (device == null) setKv('device', device = newId());
+    _clock = HlcClock(device);
+    if (kv('clock') case final last?) _clock.last = last;
+    folders = Folders(this, _db);
+    _db.execute('CREATE TABLE IF NOT EXISTS ai_text(md5 TEXT PRIMARY KEY, pages TEXT NOT NULL) STRICT, WITHOUT ROWID');
+  }
+
+  late final Folders folders;
+
+  // The text of papers for the chats, page by page, by [Doc.content]. Read once from the PDF. Stays on this device.
+
+  List<String>? aiText(String content) {
+    final row = _db.select('SELECT pages FROM ai_text WHERE md5 = ?', [content]).firstOrNull;
+    return row == null ? null : (jsonDecode(row['pages'] as String) as List).cast<String>();
+  }
+
+  void cacheAiText(String content, List<String> pages) =>
+      _db.execute('INSERT OR REPLACE INTO ai_text(md5, pages) VALUES(?, ?)', [content, jsonEncode(pages)]);
+
+  /// Forgets that of papers whose PDF is gone.
+  void tidyAiText() => _db.execute(
+    'DELETE FROM ai_text WHERE md5 NOT IN (SELECT coalesce(base_md5, file_md5, md5, id) FROM docs WHERE path IS NOT NULL)',
+  );
+
+  final CommonDatabase _db;
+  final int Function() _now;
+  late final HlcClock _clock;
+  final _changes = StreamController<String>.broadcast();
+
+  String get device => _clock.device;
+
+  /// IDs of papers whose entry or records changed.
+  Stream<String> get changes => _changes.stream;
+
+  static final _random = math.Random.secure();
+  static String newId() => [for (var i = 0; i < 16; i++) _random.nextInt(256).toRadixString(16).padLeft(2, '0')].join();
+
+  String? kv(String key) => _db.select('SELECT v FROM kv WHERE k = ?', [key]).firstOrNull?['v'] as String?;
+  void setKv(String key, String? value) => _db.execute('INSERT OR REPLACE INTO kv(k, v) VALUES(?, ?)', [key, value]);
+  void dropKv(String key) => _db.execute('DELETE FROM kv WHERE k = ?', [key]);
+
+  /// Everything kept under keys that begin with [prefix].
+  Map<String, String> kvWith(String prefix) => {
+    for (final r in _db.select('SELECT k, v FROM kv WHERE k >= ? AND k < ? AND v IS NOT NULL', [
+      prefix,
+      _after(prefix),
+    ]))
+      r['k'] as String: r['v'] as String,
+  };
+  static String _after(String prefix) =>
+      prefix.substring(0, prefix.length - 1) + String.fromCharCode(prefix.codeUnitAt(prefix.length - 1) + 1);
+
+  int _depth = 0;
+
+  /// Runs [fn] so that all of its writes land or none do.
+  T atomically<T>(T Function() fn) {
+    if (_depth > 0) return fn();
+    _db.execute('BEGIN IMMEDIATE');
+    _depth++;
+    try {
+      final result = fn();
+      _db.execute('COMMIT');
+      return result;
+    } catch (_) {
+      _db.execute('ROLLBACK');
+      // The rolled-back clock must not stay ahead of the saved one.
+      _clock.last = kv('clock') ?? _clock.last;
+      folders.stale();
+      rethrow;
+    } finally {
+      _depth--;
+    }
+  }
+
+  // Papers
+
+  List<Doc> docs() => [for (final r in _db.select('SELECT * FROM docs ORDER BY rowid')) Doc._(r)];
+
+  Doc? doc(String id) => _db.select('SELECT * FROM docs WHERE id = ?', [id]).map(Doc._).firstOrNull;
+
+  /// Every entry of the paper with this [Doc.content]: it may be in the library twice.
+  List<Doc> withContent(String content) => [
+    for (final r in _db.select('SELECT * FROM docs WHERE ?1 IN (base_md5, file_md5, md5, id) ORDER BY rowid', [
+      content,
+    ]))
+      Doc._(r),
+  ];
+
+  Doc? docByRemote(String remoteId) =>
+      _db.select('SELECT * FROM docs WHERE remote_id = ?', [remoteId]).map(Doc._).firstOrNull;
+
+  /// The paper with this base; or the one whose PDF in Drive is this very file, if its base is not known here.
+  Doc? docByBase(Fingerprint base) => _db
+      .select('SELECT * FROM docs WHERE base_md5 = ?1 OR md5 = ?1 ORDER BY base_md5 IS ?1 DESC', [base.md5])
+      .map(Doc._)
+      .firstOrNull;
+
+  /// [base] and [printed] as in [Doc]; without them there are no marks in the file.
+  String addPdf({
+    required String name,
+    required String path,
+    required int size,
+    required String md5,
+    String? id,
+    Fingerprint? base,
+    Map<String, String?> printed = const {},
+  }) {
+    final docId = id ?? newId(), file = (size: size, md5: md5);
+    atomically(() {
+      _db.execute('INSERT INTO docs(id, name, size, md5) VALUES(?, ?, ?, ?)', [docId, name, size, md5]);
+      setStored(docId, path, file: file, base: base ?? file, from: md5, printed: printed);
+    });
+    return docId;
+  }
+
+  static const _leftKey = 'old_files';
+
+  /// Notes what this device has stored of a paper, and where. [from] is the checksum of the PDF in Drive that it was made of.
+  void setStored(
+    String docId,
+    String path, {
+    required Fingerprint file,
+    required Fingerprint base,
+    required String? from,
+    Map<String, String?> printed = const {},
+  }) {
+    atomically(() {
+      if (doc(docId)?.path case final old? when old != path) setKv(_leftKey, jsonEncode([...oldFiles, old]));
+      _db.execute(
+        'UPDATE docs SET path = ?, file_size = ?, file_md5 = ?, base_size = ?, base_md5 = ?, got_md5 = ?, printed = ? WHERE id = ?',
+        [path, file.size, file.md5, base.size, base.md5, from, printed.isEmpty ? null : jsonEncode(printed), docId],
+      );
+    });
+    _changes.add(docId);
+  }
+
+  /// PDFs that newer ones have replaced. They may still be on the screen, so they go when the app starts the next time.
+  List<String> get oldFiles =>
+      ((jsonDecode(kv(_leftKey) ?? '[]') as List).cast<String>().toSet()..removeAll([for (final d in docs()) ?d.path]))
+          .toList();
+  void forgetOldFiles() => setKv(_leftKey, null);
+
+  /// The PDF in Drive with this checksum cannot be opened: the one stored here stays in use.
+  void refuse(String docId, String? md5) => _db.execute('UPDATE docs SET refused_md5 = ? WHERE id = ?', [md5, docId]);
+
+  String title(Doc d) => meta(d.id, Meta.title) as String? ?? d.fileName;
+  bool isTrashed(Doc d) => meta(d.id, Meta.trashed) as bool? ?? d.remoteTrashed;
+
+  // Records
+
+  Object? meta(String docId, String key) => rec(docId, key)?.data?['v'];
+  void setMeta(String docId, String key, Object value) => put(docId, key, {'v': value});
+
+  Rec? rec(String docId, String recId) =>
+      _db.select('SELECT * FROM recs WHERE doc = ? AND id = ?', [docId, recId]).map(_rec).firstOrNull;
+
+  List<Rec> recs(String docId) => [
+    for (final r in _db.select('SELECT * FROM recs WHERE doc = ?', [docId])) _rec(r),
+  ];
+
+  /// Records whose IDs begin with [prefix], deleted ones too, oldest first: of one paper, or of all.
+  List<({String doc, Rec rec})> recsWith(String prefix, {String? docId}) => [
+    for (final r in _db.select(
+      'SELECT r.* FROM docs d CROSS JOIN recs r ON r.doc = d.id AND r.id >= ?1 AND r.id < ?2 WHERE ?3 IS NULL OR d.id = ?3 '
+      'ORDER BY r.clock',
+      [prefix, _after(prefix), docId],
+    ))
+      (doc: r['doc'] as String, rec: _rec(r)),
+  ];
+
+  /// Whether all of these marks are known here, as they are there or newer. A deleted one is known too.
+  bool hasAll(String docId, Map<String, String?> marks) {
+    for (final MapEntry(key: id, value: clock) in marks.entries) {
+      final mine = _db.select('SELECT clock FROM recs WHERE doc = ? AND id = ?', [docId, id]).firstOrNull;
+      if (mine == null || (mine['clock'] as String).compareTo(clock ?? '') < 0) return false;
+    }
+    return true;
+  }
+
+  /// How many annotations a paper has.
+  int marks(String docId) =>
+      _db.select("SELECT count(*) AS n FROM recs WHERE doc = ? AND data IS NOT NULL AND id NOT LIKE 'meta:%'", [
+            docId,
+          ]).single['n']
+          as int;
+
+  static Rec _rec(Row r) => Rec(
+    r['id'] as String,
+    r['clock'] as String,
+    r['data'] == null ? null : (jsonDecode(r['data'] as String) as Map).cast<String, Object?>(),
+  );
+
+  /// The marks of each paper written since the app was started, in order.
+  final _written = <String, List<String>>{};
+
+  /// Goes up by one with every mark written, but not with facts about the paper such as the last page read. Tells a reader whether
+  /// anything but its own edits came in.
+  int revision(String docId) => _written[docId]?.length ?? 0;
+
+  /// Goes up with every fact about the paper that is written (`meta:`), and not with marks.
+  int facts(String docId) => _facts[docId] ?? 0;
+  final _facts = <String, int>{};
+
+  /// The marks written after [revision] had this value.
+  Set<String> writtenSince(String docId, int revision) => {...?_written[docId]?.skip(revision)};
+
+  /// Saves a local edit; null [data] deletes. Returns the record as stored.
+  Rec put(String docId, String recId, Map<String, Object?>? data) {
+    final saved = atomically(() {
+      final r = Rec(recId, _clock.next(_now()), data);
+      setKv('clock', _clock.last);
+      _writeRec(docId, r);
+      _db.execute('UPDATE docs SET edit_seq = edit_seq + 1 WHERE id = ?', [docId]);
+      return r;
+    });
+    _changes.add(docId);
+    return saved;
+  }
+
+  /// The clock for an edit made now.
+  String stamp() {
+    final clock = _clock.next(_now());
+    setKv('clock', _clock.last);
+    return clock;
+  }
+
+  /// Notes the clock of another record, so that later edits here are newer.
+  void observe(String clock) {
+    _clock.observe(clock);
+    setKv('clock', _clock.last);
+  }
+
+  /// Tells everybody that something changed that belongs to no single paper.
+  void announce(String what) => _changes.add(what);
+
+  /// Writes a record of this device with the clock that it has: for what follows from something else, and is no edit of the user.
+  void restate(String docId, Rec r) {
+    atomically(() {
+      observe(r.clock);
+      _writeRec(docId, r);
+      _db.execute('UPDATE docs SET edit_seq = edit_seq + 1 WHERE id = ?', [docId]);
+    });
+    _changes.add(docId);
+  }
+
+  /// Takes in another device's records, keeping the newer version of each.
+  void merge(String docId, Iterable<Rec> incoming) {
+    var changed = false;
+    atomically(() {
+      for (final r in incoming) {
+        _clock.observe(r.clock);
+        final mine = _db.select('SELECT clock FROM recs WHERE doc = ? AND id = ?', [docId, r.id]).firstOrNull;
+        if (mine != null && (mine['clock'] as String).compareTo(r.clock) >= 0) continue;
+        _writeRec(docId, r);
+        changed = true;
+      }
+      setKv('clock', _clock.last);
+    });
+    if (changed) _changes.add(docId);
+  }
+
+  /// Those of [incoming] that [merge] would take. Asks once for all, so that a big file with one new mark costs little.
+  List<Rec> newer(String docId, List<Rec> incoming) {
+    final mine = {
+      for (final r in _db.select('SELECT id, clock FROM recs WHERE doc = ?', [docId]))
+        r['id'] as String: r['clock'] as String,
+    };
+    return [
+      for (final r in incoming)
+        if ((mine[r.id] ?? '').compareTo(r.clock) < 0) r,
+    ];
+  }
+
+  void _writeRec(String docId, Rec r) {
+    _db.execute('INSERT OR REPLACE INTO recs(doc, id, clock, data) VALUES(?, ?, ?, ?)', [
+      docId,
+      r.id,
+      r.clock,
+      r.data == null ? null : jsonEncode(r.data),
+    ]);
+    if (!Meta.isMeta(r.id)) (_written[docId] ??= []).add(r.id);
+    if (r.id == Meta.folder || r.id == Meta.trashed) folders.stale();
+    if (Meta.isMeta(r.id)) _facts[docId] = facts(docId) + 1;
+  }
+
+  /// This device's notes file for a paper: the current records it wrote. A record another device has
+  /// since replaced is in that device's file instead. Put together by the database, from the text it holds: reading and
+  /// writing out every mark here took long enough on a page full of handwriting to be felt under the pen.
+  /// `reads` tells the other devices which PDFs with marks in them this one understands.
+  List<int> notesFile(String docId) =>
+      _db
+              .select(
+                '''
+            SELECT CAST('{"v":1,"device":' || json_quote(?1) || ',"reads":' || ?4 || ',"records":[' || coalesce(group_concat(
+              '{"id":' || json_quote(id) || ',"c":' || json_quote(clock) || ',"d":' || coalesce(data, 'null') || '}'
+            ), '') || ']}' AS BLOB) AS file
+            FROM recs WHERE doc = ?2 AND substr(clock, ?3) = ?1''',
+                [device, docId, HlcClock.prefixLength + 2, PdfContents.reads],
+              )
+              .single['file']
+          as List<int>;
+
+  // For the PDF in Drive (drive_pdf.dart)
+
+  /// Every mark of a paper by ID, deleted ones too.
+  List<({String id, String clock, bool gone})> markClocks(String docId) => [
+    for (final r in _db.select(
+      "SELECT id, clock, data IS NULL AS gone FROM recs WHERE doc = ? AND id NOT LIKE 'meta:%' ORDER BY id",
+      [docId],
+    ))
+      (id: r['id'] as String, clock: r['clock'] as String, gone: r['gone'] == 1),
+  ];
+
+  /// When each device last wrote anything that is known here, in milliseconds.
+  Map<String, int> lastSeen() => {
+    for (final r in _db.select('SELECT substr(clock, ?) AS id, max(clock) AS last FROM recs GROUP BY 1', [
+      HlcClock.prefixLength + 2,
+    ]))
+      r['id'] as String: int.parse((r['last'] as String).substring(0, 13)),
+  };
+
+  int get now => _now();
+
+  // Sync bookkeeping
+
+  /// What another device says in a notes file about the PDFs it understands. An older file of its must not undo that.
+  void setReads(String device, int reads) => _db.execute(
+    'INSERT INTO devices(id, reads) VALUES(?1, ?2) ON CONFLICT(id) DO UPDATE SET reads = max(reads, ?2)',
+    [device, reads],
+  );
+
+  /// Every device that is known here to have written anything, this one included, and which format of PDFs with marks in them it reads
+  /// (see pdf_contents.dart); 0 for a version from before there was one. Nobody may put such PDFs into Drive while a 0 is left.
+  Map<String, int> devices() => {
+    for (final r in _db.select('SELECT DISTINCT substr(clock, ?) AS id FROM recs', [HlcClock.prefixLength + 2]))
+      r['id'] as String: 0,
+    for (final r in _db.select('SELECT id, reads FROM devices')) r['id'] as String: r['reads'] as int,
+    device: PdfContents.reads,
+  };
+
+  /// Records what the cloud says about a PDF, adding the paper if it is new here.
+  String applyRemotePdf(RemoteFile f) {
+    final known = docByRemote(f.id);
+    if (known != null && PdfNote.isPast(this, known.id, f)) return known.id;
+    final id = known?.id ?? newId();
+    if (known == null) {
+      _db.execute('INSERT INTO docs(id, remote_id, name, uploaded) VALUES(?, ?, ?, 1)', [id, f.id, f.name]);
+    }
+    _db.execute(
+      'UPDATE docs SET name = ?, remote_name = ?, size = coalesce(?, size), md5 = coalesce(?, md5), '
+      'remote_trashed = ?, remote_gone = 0, uploaded = 1 WHERE id = ?',
+      [f.name, f.name, f.size, f.md5, f.trashed ? 1 : 0, id],
+    );
+    if (known?.path == null) {
+      _db.execute('UPDATE docs SET base_size = ?, base_md5 = ? WHERE id = ?', [f.base?.size, f.base?.md5, id]);
+    } else if (f.base != null && f.base == known!.base && f.base == known.file) {
+      // Only the marks in it are other ones, and those are not taken from there.
+      _db.execute('UPDATE docs SET got_md5 = md5 WHERE id = ?', [id]);
+    }
+    PdfNote.take(this, id, f);
+    _changes.add(id);
+    return id;
+  }
+
+  /// The paper that notes for [pdfId] belong to; adds an entry when the notes arrive before the PDF does.
+  String docForNotes(String pdfId) {
+    if (docByRemote(pdfId) case final d?) return d.id;
+    final id = newId();
+    _db.execute('INSERT INTO docs(id, remote_id, name, uploaded) VALUES(?, ?, ?, 1)', [id, pdfId, 'Syncing…']);
+    return id;
+  }
+
+  void setRemoteId(String docId, String remoteId) =>
+      _db.execute('UPDATE docs SET remote_id = ? WHERE id = ?', [remoteId, docId]);
+
+  void setNotesId(String docId, String notesId) =>
+      _db.execute('UPDATE docs SET notes_id = ? WHERE id = ?', [notesId, docId]);
+
+  /// [seq] is the paper's edit count when the upload was prepared; edits made since stay pending.
+  void markPushed(String docId, int seq) {
+    _db.execute('UPDATE docs SET pushed_seq = max(pushed_seq, ?) WHERE id = ?', [seq, docId]);
+    _changes.add(docId);
+  }
+
+  void markRemoteGone(String docId) {
+    _db.execute('UPDATE docs SET remote_gone = 1 WHERE id = ?', [docId]);
+    _changes.add(docId);
+  }
+
+  String? notesVersion(String remoteId) =>
+      _db.select('SELECT version FROM notes_files WHERE remote_id = ?', [remoteId]).firstOrNull?['version'] as String?;
+
+  /// The checksum of the notes file as last read or written here.
+  String? notesMd5(String remoteId) =>
+      _db.select('SELECT md5 FROM notes_files WHERE remote_id = ?', [remoteId]).firstOrNull?['md5'] as String?;
+
+  void setNotesVersion(String remoteId, String version, String? md5) => _db.execute(
+    'INSERT OR REPLACE INTO notes_files(remote_id, version, md5) VALUES(?, ?, ?)',
+    [remoteId, version, md5],
+  );
+
+  /// Every notes file counts as not read yet.
+  void forgetNotesRead() => _db.execute("UPDATE notes_files SET version = '', md5 = NULL");
+
+  void close() {
+    _changes.close();
+    _db.close();
+  }
+}

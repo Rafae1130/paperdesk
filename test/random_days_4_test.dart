@@ -1,0 +1,15 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+import 'sync_support.dart';
+
+// One of eight files, so that they run side by side.
+void main() {
+  setUp(() => tmp = Directory.systemTemp.createTempSync('paperdesk_random'));
+  tearDown(() => tmp.deleteSync(recursive: true));
+
+  for (var seed = 200; seed < 220; seed++) {
+    test('random day $seed', () => randomDay(seed));
+  }
+}

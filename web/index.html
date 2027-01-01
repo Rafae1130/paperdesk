@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <base href="$FLUTTER_BASE_HREF">
+  <meta charset="UTF-8">
+  <meta name="description" content="Reads and marks up PDFs.">
+  <meta name="robots" content="noindex">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <!-- The colour of the app's top bar: an iPad draws its status bar to match. The app looks the same on a device that is set to dark.
+       The app's own colour for it is transparent, which counts as white; the first one here wins. -->
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#D3DFF6">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Paperdesk">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="manifest" href="manifest.json">
+  <title>Paperdesk</title>
+  <script>
+    // The ground of the theme that was chosen, from the first moment on (see showGround in platform_web.dart).
+    try {
+      const [colour, kind] = (localStorage.getItem('ground') || '').split(' ');
+      if (/^#[0-9a-f]{6}$/.test(colour)) {
+        document.documentElement.style.background = colour;
+        document.querySelector('meta[name=theme-color]').content = colour;
+        document.querySelector('meta[name=color-scheme]').content = kind === 'dark' ? 'dark' : 'light';
+        addEventListener('DOMContentLoaded', () => { document.body.style.background = colour; });
+      }
+    } catch (e) { /* the usual colour */ }
+  </script>
+  <style>
+    html, body { background: #D3DFF6; }
+    /* Fingers and the pen belong to the app: no page bounce, text selection or magnifier from the browser. */
+    html, body { overscroll-behavior: none; touch-action: none; -webkit-user-select: none; user-select: none;
+      -webkit-touch-callout: none; }
+  </style>
+</head>
+<body>
+  <script>
+    // Keeps the app itself on the device, so that it starts without a connection (see sw.js).
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+  </script>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>

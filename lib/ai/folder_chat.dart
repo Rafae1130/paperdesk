@@ -1,0 +1,106 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../app_services.dart';
+import '../ui/glass/chat_pane.dart';
+import '../ui/reader_screen.dart';
+import 'chat_panel.dart';
+import 'folder_paper.dart';
+
+/// The chats about a folder, in the same panel as those about a paper. It stays below the reader when a place in a paper is opened.
+class FolderChat extends StatefulWidget {
+  const FolderChat({super.key, required this.app, required this.folder, required this.onClose, this.chat});
+  final AppServices app;
+  final String folder;
+
+  /// One to begin with.
+  final String? chat;
+  final VoidCallback onClose;
+
+  @override
+  State<FolderChat> createState() => _FolderChatState();
+}
+
+class _FolderChatState extends State<FolderChat> {
+  late final _paper = FolderPaper(widget.app.store, widget.folder);
+  late final _desk = ChatDesk(widget.app.chats, _paper.doc);
+  late final StreamSubscription<String> _changes;
+  Timer? _soon;
+  String _state = '';
+  bool _shown = true;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.chat case final c?) _desk.open(c);
+    _paper
+      ..changed = () {
+        if (mounted) _desk.update(() {});
+      }
+      ..openRef = ((id, page, quote) => openPaper(context, widget.app, id, page: page, quote: quote))
+      ..fetch = widget.app.open;
+    _changes = widget.app.store.changes.listen((_) => _lookSoon());
+    _look();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _shown = TickerMode.valuesOf(context).enabled;
+    if (_shown) _lookSoon();
+  }
+
+  void _look() {
+    _state = _paper.state;
+    _paper.look();
+  }
+
+  /// Papers come and go, and may be closed to AIs. Not behind a paper: looking takes time that the pen needs.
+  void _lookSoon() {
+    if (!_shown) return;
+    _soon?.cancel();
+    _soon = Timer(const Duration(seconds: 1), () {
+      if (_shown && !_paper.getting && _paper.state != _state) _look();
+    });
+  }
+
+  @override
+  void dispose() {
+    _soon?.cancel();
+    _changes.cancel();
+    // An answer that is coming goes on, with what it reads.
+    _paper
+      ..changed = null
+      ..openRef = null
+      ..leave();
+    _desk.dispose();
+    _paper.reader.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ChatPane(
+    child: SafeArea(
+      child: PrimaryScrollController.none(
+        child: ChatPanel(desk: _desk, paper: _paper, onClose: widget.onClose),
+      ),
+    ),
+  );
+}
+
+/// On a page of its own: from the list of all chats, and where there is no room beside the library.
+Future<void> openFolderChat(BuildContext context, AppServices app, String folder, {String? chat}) =>
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (context) => Scaffold(
+          backgroundColor: Colors.black,
+          body: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 760), // longer lines are hard to read
+              child: FolderChat(app: app, folder: folder, chat: chat, onClose: () => Navigator.pop(context)),
+            ),
+          ),
+        ),
+      ),
+    );

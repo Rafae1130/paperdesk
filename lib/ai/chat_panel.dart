@@ -1,0 +1,1139 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../core/store.dart';
+import '../ui/glass/glass_look.dart';
+import '../ui/mark_text.dart' show editText;
+import '../ui/message.dart';
+import 'ai.dart';
+import 'answer_view.dart';
+import 'chat.dart';
+import 'chats.dart';
+import 'folder_paper.dart';
+import 'folder_ref.dart';
+import 'gpt.dart';
+import 'gpt_sign_in.dart';
+import 'paper.dart';
+import 'quotes.dart';
+
+/// What the reader and the panel tell each other.
+class ChatDesk extends ChangeNotifier {
+  ChatDesk(this.chats, this.doc) {
+    final saved = chats.draft(doc);
+    if (saved != null) {
+      try {
+        final j = jsonDecode(saved) as Map;
+        field.text = j['t'] as String;
+        parts = [for (final p in j['parts'] as List) ?Part.fromJson(p)];
+        whole = j['whole'] != false;
+      } catch (_) {
+        // Nothing worth keeping.
+      }
+    }
+    chat = chats.lastOpen(doc) ?? Store.newId();
+    field.addListener(_keepSoon);
+    _life; // starts listening
+  }
+
+  /// An iPad may end an app that is not in front.
+  late final _life = AppLifecycleListener(onHide: () => _keeper == null ? null : keep());
+
+  final AiChats chats;
+  final String doc;
+  final field = TextEditingController();
+  final focus = FocusNode();
+
+  /// The chat on the screen; one that nothing was said in yet is not in the library.
+  late String chat;
+  List<Part> parts = [];
+
+  /// The text of the paper goes along with the next question.
+  bool whole = true;
+  bool listing = false, signingIn = false;
+
+  /// A question to bring into view.
+  String? show;
+
+  Chat? get now => chats.book.chat(doc, chat);
+
+  Ai? _chosen;
+
+  /// The AI for the next question: the one of this chat, if it can be used on this device.
+  Ai get ai {
+    final c = _chosen ?? chats.ai(now?.ai ?? chats.usual.id);
+    return c.missing == null || _chosen != null ? c : chats.usual;
+  }
+
+  void update(void Function() change) {
+    change();
+    notifyListeners();
+  }
+
+  void choose(Ai a, String? model) {
+    _chosen = a;
+    if (now != null) chats.book.choose(doc, chat, a.id, model);
+    chats.remember(a, model);
+    notifyListeners();
+  }
+
+  void open(String id, {String? question}) => update(() {
+    chat = id;
+    _chosen = null;
+    listing = false;
+    show = question;
+    chats.setOpen(doc, id);
+  });
+
+  void begin() => update(() {
+    chat = Store.newId();
+    _chosen = null;
+    listing = false;
+    chats.setOpen(doc, chat);
+  });
+
+  void add(List<Part> more) {
+    update(() {
+      listing = false;
+      parts = [...parts, ...more];
+    });
+    _keepSoon();
+  }
+
+  void remove(Part p) {
+    update(() => parts = [...parts]..remove(p));
+    _keepSoon();
+  }
+
+  // The question that is being written is never lost.
+
+  Timer? _keeper;
+  void _keepSoon() {
+    _keeper?.cancel();
+    _keeper = Timer(const Duration(milliseconds: 400), keep);
+  }
+
+  void keep() {
+    _keeper?.cancel();
+    _keeper = null;
+    chats.setDraft(
+      doc,
+      field.text.trim().isEmpty && parts.isEmpty
+          ? null
+          : jsonEncode({
+              't': field.text,
+              'parts': [for (final p in parts) p.toJson()],
+              'whole': whole,
+            }),
+    );
+  }
+
+  @override
+  void dispose() {
+    if (_keeper != null) keep();
+    _life.dispose();
+    field.dispose();
+    focus.dispose();
+    super.dispose();
+  }
+}
+
+String _date(int ms) {
+  final t = DateTime.fromMillisecondsSinceEpoch(ms), now = DateTime.now();
+  String two(int n) => '$n'.padLeft(2, '0');
+  final time = '${two(t.hour)}:${two(t.minute)}';
+  if (t.year == now.year && t.month == now.month && t.day == now.day) return 'Today $time';
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  return '${t.day} ${months[t.month - 1]}${t.year == now.year ? '' : ' ${t.year}'}, $time';
+}
+
+/// The chats about the open paper, beside it.
+class ChatPanel extends StatefulWidget {
+  const ChatPanel({
+    super.key,
+    required this.desk,
+    required this.paper,
+    required this.onClose,
+    this.goTo,
+    this.onWords,
+    this.onFigure,
+    this.picking = false,
+    this.onKeep,
+  });
+
+  final ChatDesk desk;
+
+  /// Null while it is not open: then the chats can only be read.
+  final OpenPaper? paper;
+  final VoidCallback onClose;
+  final GoTo? goTo;
+
+  /// Takes the words that are selected on the page; null if there are none.
+  final VoidCallback? onWords;
+
+  /// Begins or ends marking an area on the page; [picking] while that goes on.
+  final VoidCallback? onFigure;
+  final bool picking;
+
+  /// Puts a text beside a place in the paper, as a note.
+  final void Function(String text, int page, Place? place)? onKeep;
+
+  @override
+  State<ChatPanel> createState() => _ChatPanelState();
+}
+
+class _ChatPanelState extends State<ChatPanel> {
+  ChatDesk get _desk => widget.desk;
+  AiChats get _chats => _desk.chats;
+  FolderPaper? get _folder => widget.paper is FolderPaper ? widget.paper as FolderPaper : null;
+  final _scroll = ScrollController();
+  final _search = TextEditingController();
+  final _turnKeys = <String, GlobalKey>{};
+  late final Listenable _news = Listenable.merge([_chats, _desk]);
+
+  /// The part of an answer that is selected, by the answer's number.
+  final _selected = <String, String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _news.addListener(_follow);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _toEnd());
+  }
+
+  @override
+  void dispose() {
+    _news.removeListener(_follow);
+    _scroll.dispose();
+    _search.dispose();
+    super.dispose();
+  }
+
+  /// Keeps the end in view while an answer comes in, unless the reader has scrolled up.
+  bool _atEnd = true;
+  late String _shown = _desk.chat;
+  bool _scrolled(Notification n) {
+    if (n is UserScrollNotification && n.direction != ScrollDirection.idle) _atEnd = false;
+    if (n is ScrollEndNotification) _atEnd = n.metrics.extentAfter < 60;
+    // The chat gets longer also after it was opened: the panel is still on its way in, and quotations are being looked up.
+    if (n is ScrollMetricsNotification && n.depth == 0 && _atEnd && n.metrics.extentAfter > 0) _toEnd();
+    return false;
+  }
+
+  void _follow() {
+    if (!mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_desk.chat != _shown) {
+        _shown = _desk.chat;
+        _atEnd = true;
+      }
+      if (_desk.show case final q?) {
+        _desk.show = null;
+        if (_turnKeys[q]?.currentContext case final at?) {
+          _atEnd = false;
+          Scrollable.ensureVisible(at, duration: const Duration(milliseconds: 200)).then((_) {
+            if (mounted && _scroll.hasClients) _atEnd = _scroll.position.extentAfter < 60;
+          }).ignore();
+          return;
+        }
+      }
+      if (_atEnd) _toEnd();
+    });
+  }
+
+  void _toEnd() {
+    if (mounted && _scroll.hasClients) _scroll.jumpTo(_scroll.position.maxScrollExtent);
+  }
+
+  void _say(String text) => ScaffoldMessenger.of(context).say(text);
+
+  /// What was meant to be sent when the sign-in was missing. It goes out by itself once that is there.
+  VoidCallback? _then;
+
+  void _signInFirst(VoidCallback then) {
+    _then = then;
+    _desk
+      ..keep() // an iPad may throw the app out of its memory while the sign-in page is open
+      ..update(() => _desk.signingIn = true);
+  }
+
+  void _signedIn() {
+    final then = _then;
+    _then = null;
+    _desk.update(() => _desk.signingIn = false);
+    then?.call();
+  }
+
+  Future<void> _send() async {
+    final paper = widget.paper, d = _desk, text = d.field.text.trim();
+    if (paper == null || text.isEmpty && d.parts.isEmpty || _chats.coming.containsKey(d.chat)) return;
+    final ai = d.ai;
+    if (!ai.signedIn) return _signInFirst(_send);
+    try {
+      final answer = _chats.ask(paper, d.chat, text: text, parts: d.parts, whole: d.whole, by: ai);
+      // Saved in the chat now, so the field can be emptied.
+      d
+        ..update(() {
+          d.field.clear();
+          d.parts = [];
+        })
+        ..keep();
+      _atEnd = true;
+      _follow();
+      await answer;
+    } on AiProblem catch (e) {
+      if (mounted) _say(e.message);
+    }
+  }
+
+  void _retry(Question q, Ai ai) {
+    final paper = widget.paper;
+    if (paper == null) return;
+    if (!ai.signedIn) return _signInFirst(() => _retry(q, ai));
+    if (ai != _desk.ai) _desk.choose(ai, _chats.modelOf(ai));
+    _chats.answer(paper, q, by: ai).ignore();
+  }
+
+  Future<void> _delete(Chat c) async {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete this chat?'),
+        content: Text('"${c.title}" goes away on all your devices. This cannot be undone.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Delete')),
+        ],
+      ),
+    );
+    if (yes != true) return;
+    _chats.stop(c.id);
+    _chats.book.delete(c.doc, c.id);
+    if (c.id == _desk.chat) {
+      _desk
+        ..begin()
+        ..update(() => _desk.listing = true);
+    }
+  }
+
+  Future<void> _rename(Chat c) async {
+    final t = await editText(context, title: 'Title of this chat', action: 'Save', initial: c.title, multiline: false);
+    if (t != null && t.isNotEmpty && t != c.title) _chats.book.rename(c.doc, c.id, t);
+  }
+
+  Future<void> _signOut(Gpt gpt) async {
+    try {
+      final sure = await gpt.access.signOut();
+      _say(
+        sure ? 'Signed out of ChatGPT. Your chats stay.' : 'Signed out here, but OpenAI did not confirm it. To be sure, disconnect Paperdesk in ChatGPT\'s settings.',
+      );
+    } on AiProblem catch (e) {
+      _say('Not signed out: ${e.message}');
+    }
+    _desk.update(() {});
+  }
+
+  // What is shown
+
+  @override
+  Widget build(BuildContext context) => DefaultTextEditingShortcuts(
+    // Nearer than the reader's own shortcuts, so that the Delete key deletes letters here and not a mark.
+    child: Material(
+      type: MaterialType.transparency, // on the look's own ground
+      child: ListenableBuilder(
+        listenable: _news,
+        builder: (context, _) {
+          final f = _folder, closed = f != null ? f.closed : _chats.privacy.why(_desk.doc), ai = _desk.ai;
+          final signIn = ai is Gpt && closed == null && widget.paper != null && (_desk.signingIn && !ai.signedIn);
+          return Column(
+            children: [
+              _head(ai),
+              const Divider(height: 1),
+              if (f != null) _about(f),
+              Expanded(
+                child: _desk.listing
+                    ? _list()
+                    : signIn
+                    ? GptSignIn(gpt: ai, onDone: _signedIn)
+                    : _talk(closed),
+              ),
+              if (!_desk.listing && !signIn) ...[const Divider(height: 1), _foot(ai, closed)],
+            ],
+          );
+        },
+      ),
+    ),
+  );
+
+  bool _why = false;
+
+  /// What a question about a folder goes to, and what is left out.
+  Widget _about(FolderPaper f) {
+    final theme = Theme.of(context), small = theme.textTheme.bodySmall;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 8, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            height: 36,
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '${f.title}, ${f.total == 1 ? '1 paper' : '${f.total} papers'}',
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleSmall,
+                  ),
+                ),
+                if (f.doing.isNotEmpty) ...[
+                  Text(f.doing, style: small),
+                  TextButton(
+                    onPressed: () {
+                      _chats.stop(_desk.chat);
+                      f.leave();
+                    },
+                    child: const Text('Stop'),
+                  ),
+                ] else if (f.excluded.isNotEmpty)
+                  TextButton(
+                    onPressed: () => setState(() => _why = !_why),
+                    child: Text('${f.excluded.length} left out'),
+                  ),
+              ],
+            ),
+          ),
+          if (_why && f.excluded.isNotEmpty) ...[
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 160),
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (final why in f.excluded)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6, right: 8),
+                        child: Text(why, style: small),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            if (f.missing.isNotEmpty && f.doing.isEmpty)
+              TextButton.icon(
+                onPressed: f.getMissing,
+                icon: const Icon(Icons.download),
+                label: Text(
+                  f.missing.length == 1 ? 'Download the missing one' : 'Download the ${f.missing.length} missing',
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _head(Ai ai) => SizedBox(
+    height: 56,
+    child: Row(
+      children: [
+        const SizedBox(width: 12),
+        DecoratedBox(
+          decoration: BoxDecoration(color: _look.well, borderRadius: BorderRadius.circular(13)),
+          child: Padding(
+            padding: const EdgeInsets.all(3),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final a in _chats.ais)
+                  if (a == ai)
+                    _aiMenu(a)
+                  else if (a.missing == null)
+                    Tooltip(
+                      message: 'Ask ${a.name}',
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () => _desk.choose(a, _chats.modelOf(a)),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
+                          child: Text(a.name, style: TextStyle(fontSize: 14.5, color: _look.ink)),
+                        ),
+                      ),
+                    ),
+              ],
+            ),
+          ),
+        ),
+        const Spacer(),
+        IconButton(
+          tooltip: _folder == null ? 'Chats of this paper' : 'Chats of this folder',
+          isSelected: _desk.listing,
+          onPressed: () => _desk.update(() => _desk.listing = !_desk.listing),
+          icon: const Icon(Icons.schedule),
+        ),
+        IconButton(tooltip: 'New chat', onPressed: _desk.begin, icon: const Icon(Icons.add)),
+        IconButton(tooltip: 'Close the chat', onPressed: widget.onClose, icon: const Icon(Icons.close)),
+        const SizedBox(width: 4),
+      ],
+    ),
+  );
+
+  static const _look = GlassLook.chatLook;
+
+  /// The AI in use, with its models.
+  Widget _aiMenu(Ai ai) {
+    final model = _chats.modelOf(ai);
+    return PopupMenuButton<VoidCallback>(
+      tooltip: 'Choose the AI',
+      onSelected: (f) => f(),
+      itemBuilder: (context) => [
+        for (final a in _chats.ais) ...[
+          if (a.missing case final why?)
+            PopupMenuItem(enabled: false, child: Text(why, style: Theme.of(context).textTheme.bodySmall))
+          else if (a.models.isEmpty)
+            CheckedPopupMenuItem(checked: a == ai, value: () => _desk.choose(a, null), child: Text(a.name))
+          else
+            for (final (i, m) in a.models.indexed)
+              CheckedPopupMenuItem(
+                checked: a == ai && (m.id == model || model == null && i == 0),
+                value: () => _desk.choose(a, m.id),
+                child: Text('${a.name}: ${m.name}'),
+              ),
+          const PopupMenuDivider(),
+        ],
+        for (final g in _chats.ais.whereType<Gpt>()) ...[
+          if (g.signedIn) ...[
+            PopupMenuItem(
+              value: () => g.look().then((_) => _desk.update(() {}), onError: (Object e) => _say('$e')),
+              child: const Text('Update the list of models'),
+            ),
+            PopupMenuItem(
+              value: () => launchUrl(
+                Uri.parse('https://chatgpt.com/settings/usage'),
+                mode: LaunchMode.externalApplication,
+              ).ignore(),
+              child: const Text('Allowance at ChatGPT'),
+            ),
+            PopupMenuItem(value: () => _signOut(g), child: const Text('Sign out of ChatGPT')),
+          ] else
+            PopupMenuItem(
+              value: () {
+                _desk.choose(g, _chats.modelOf(g));
+                _desk.update(() {
+                  _desk.signingIn = true;
+                  _desk.listing = false;
+                });
+              },
+              child: const Text('Sign in to ChatGPT'),
+            ),
+        ],
+      ],
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(13, 6, 5, 6),
+        decoration: BoxDecoration(color: _look.chosen, borderRadius: BorderRadius.circular(10)),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              ai.name,
+              style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: _look.onChosen),
+            ),
+            Icon(Icons.arrow_drop_down, size: 20, color: _look.onChosen),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _list() {
+    final words = _search.text.trim();
+    final chats = [
+      for (final c in _chats.book.of(_desk.doc))
+        if (words.isEmpty || c.contains(words)) c,
+    ];
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+          child: TextField(
+            controller: _search,
+            decoration: InputDecoration(
+              isDense: true,
+              prefixIcon: const Icon(Icons.search),
+              hintText: 'Search questions and answers',
+              filled: true,
+              fillColor: _look.field,
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
+            ),
+            onChanged: (_) => setState(() {}),
+          ),
+        ),
+        Expanded(
+          child: chats.isEmpty
+              ? Center(child: Text(words.isEmpty ? 'No chats yet' : 'Nothing found'))
+              : ListView(
+                  children: [
+                    for (final c in chats)
+                      ChatRow(
+                        c,
+                        ai: _chats.ai(c.by).name,
+                        selected: c.id == _desk.chat,
+                        onTap: () => _desk.open(c.id),
+                        onRename: () => _rename(c),
+                        onDelete: () => _delete(c),
+                      ),
+                  ],
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _talk(String? closed) {
+    final chat = _desk.now, theme = Theme.of(context);
+    if (chat == null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            closed != null
+                ? '$closed So nothing of it is sent, and it cannot be asked about here.'
+                : widget.paper == null
+                ? 'The paper is still on its way.'
+                : _folder != null
+                ? 'Ask across the papers in this folder and its subfolders. Nothing is sent before you ask.'
+                : 'Ask about the paper. To ask about a passage, select its words or tap a highlight and choose "Ask". '
+                      'Nothing is sent before you ask.',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+          ),
+        ),
+      );
+    }
+    final base = widget.paper?.base;
+    var said = false;
+    return NotificationListener(
+      onNotification: _scrolled,
+      child: SingleChildScrollView(
+        controller: _scroll,
+        padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final t in chat.turns.where((t) => !t.silent)) ...[
+              if (!said && base != null && t.question?.base != null && t.question!.base != base)
+                () {
+                  said = true;
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(
+                      'The PDF has changed since this was asked. Pages may have moved; passages are looked up in the PDF as it is now.',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  );
+                }(),
+              RepaintBoundary(
+                key: _turnKeys[t.question?.id ?? t.answers.first.id] ??= GlobalKey(),
+                child: _turn(chat, t, last: t == chat.turns.last),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _turn(Chat chat, Turn t, {required bool last}) {
+    final theme = Theme.of(context), c = theme.colorScheme, q = t.question, small = theme.textTheme.bodySmall;
+    final coming = _chats.coming[chat.id];
+    final mine = coming != null && coming.answer.follows == q?.id ? coming : null;
+    final open = mine == null && q != null && t.answers.every((a) => a.state != AnswerState.done);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (q != null)
+          Align(
+            alignment: Alignment.centerRight,
+            child: Container(
+              margin: const EdgeInsets.only(left: 32, bottom: 12),
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+              decoration: BoxDecoration(color: c.primaryContainer, borderRadius: _look.questionShape),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final p in q.parts) _PartView(p, onTap: () => _goToPart(p)),
+                  if (q.text.isNotEmpty)
+                    SelectableText(q.text, style: theme.textTheme.bodyMedium?.copyWith(color: c.onPrimaryContainer)),
+                  const SizedBox(height: 4),
+                  Text(
+                    _folder != null ? 'With the papers in this folder' : 'With ${_along(q.paper, q.parts)}',
+                    style: small?.copyWith(color: _look.questionSoft),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        for (final a in t.answers) _answer(a, open: open && a == t.answers.last),
+        if (mine != null) ...[
+          if (mine.answer.text.isEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Row(
+                children: [
+                  const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+                  const SizedBox(width: 10),
+                  Expanded(child: Text(mine.doing, style: small)),
+                ],
+              ),
+            )
+          else
+            AnswerView(
+              mine.answer.text,
+              coming: true,
+              paper: widget.paper,
+              goTo: widget.goTo,
+              reference: _references(mine.answer),
+            ),
+        ],
+        if (open) _notAnswered(q, t.answers.lastOrNull),
+      ],
+    );
+  }
+
+  /// The ways to go on; [last] says itself how it ended.
+  Widget _notAnswered(Question q, Answer? last) {
+    final theme = Theme.of(context), ai = _desk.ai;
+    final others = [
+      for (final a in _chats.ais)
+        if (a != ai && a.missing == null) a,
+    ];
+    final busy = _chats.coming.containsKey(q.chat);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (last == null) Text('Not answered yet. The question is kept.', style: theme.textTheme.bodySmall),
+          if (widget.paper != null && !busy)
+            Wrap(
+              spacing: 8,
+              children: [
+                if (last?.problem?.trouble == Trouble.signIn && ai is Gpt && !ai.signedIn)
+                  TextButton(onPressed: () => _signInFirst(() => _retry(q, ai)), child: const Text('Sign in')),
+                TextButton(onPressed: () => _retry(q, ai), child: Text('Ask ${ai.name} again')),
+                for (final a in others) TextButton(onPressed: () => _retry(q, a), child: Text('Ask ${a.name} instead')),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  String? Function(int)? _titleIn(Answer a) => switch (_folder) {
+    final f? => (n) => switch (f.entry(a.sources['$n'])) {
+      final d? => f.store.title(d),
+      null => null,
+    },
+    null => null,
+  };
+
+  Widget Function(Ref)? _references(Answer a) =>
+      _folder == null ? null : (r) => FolderRef(r, folder: _folder!, sources: a.sources);
+
+  /// [open]: the last attempt at a question that still has no whole answer.
+  Widget _answer(Answer a, {required bool open}) {
+    final theme = Theme.of(context),
+        small = theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+    final ai = _chats.ai(a.by);
+    final model = ai.models.where((m) => m.id == a.model).firstOrNull?.name ?? a.model;
+    final until = a.problem?.until;
+    final ended = switch (a.state) {
+      AnswerState.stopped => a.text.isEmpty ? 'Stopped before an answer came.' : 'Stopped.',
+      AnswerState.broken => [
+        a.problem?.message ?? 'This answer broke off.',
+        if (until != null && until.isAfter(DateTime.now()))
+          'It is back ${_date(until.millisecondsSinceEpoch).replaceFirst('Today', 'today at')}.',
+      ].join(' '),
+      _ => null,
+    };
+    final end = ended == null
+        ? null
+        : Text(ended, style: open && a.state == AnswerState.broken ? TextStyle(color: theme.colorScheme.error) : small);
+    final who = Text([ai.name, ?model, _date(a.at)].join(' · '), overflow: TextOverflow.ellipsis, style: small);
+    if (a.text.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [?end, who]),
+      );
+    }
+    final chosen = _selected[a.id];
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SelectionArea(
+            onSelectionChanged: (s) {
+              final text = s?.plainText.trim() ?? '';
+              if (text == (_selected[a.id] ?? '')) return;
+              setState(() => text.isEmpty ? _selected.remove(a.id) : _selected[a.id] = text);
+            },
+            child: AnswerView(a.text, paper: widget.paper, goTo: widget.goTo, reference: _references(a)),
+          ),
+          ?end,
+          const SizedBox(height: 4),
+          who,
+          Wrap(
+            children: [
+              if (widget.onKeep != null)
+                _small(
+                  Icons.sticky_note_2_outlined,
+                  chosen == null ? 'Keep as note' : 'Keep selection',
+                  () => _keep(a, chosen),
+                ),
+              _small(Icons.copy, 'Copy', () async {
+                try {
+                  await Clipboard.setData(ClipboardData(text: chosen ?? plainAnswer(a.text, title: _titleIn(a))));
+                  _say('Copied');
+                } catch (_) {
+                  _say('Not copied: this browser does not allow it.');
+                }
+              }),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// The keyboard stays where it is.
+  Widget _small(IconData icon, String text, VoidCallback onPressed) => ExcludeFocus(
+    child: TextButton.icon(
+      style: TextButton.styleFrom(
+        foregroundColor: _look.link,
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        visualDensity: VisualDensity.compact,
+      ),
+      onPressed: onPressed,
+      icon: Icon(icon, size: 17),
+      label: Text(text),
+    ),
+  );
+
+  /// Beside the first place that the answer names, or that was asked about; otherwise on the page that is being read.
+  Future<void> _keep(Answer a, String? part) async {
+    final paper = widget.paper;
+    if (paper == null) return;
+    final asked = _desk.now?.turns.where((t) => t.question?.id == a.follows).firstOrNull?.question?.parts.firstOrNull;
+    Place? place;
+    var page = paper.page;
+    final refs = splitAnswer(a.text).whereType<Ref>().where((r) => r.page >= 1 && r.page <= paper.pages.length);
+    if (asked != null) {
+      page = asked.page;
+      place = (
+        page: page,
+        lines: switch (asked) {
+          Passage(:final lines) => lines,
+          Figure(:final box) => [box],
+        },
+      );
+    } else if (refs.firstOrNull case final r?) {
+      place = r.quote.isEmpty ? null : await paper.find(r.page, r.quote);
+      page = place?.page ?? r.page;
+    }
+    if (!mounted) return;
+    widget.onKeep!('${part ?? plainAnswer(a.text)}\n(${_chats.ai(a.by).name})', page, place);
+    _say('Kept as a note on page $page');
+  }
+
+  void _goToPart(Part p) => widget.goTo?.call(p.page, (
+    page: p.page,
+    lines: switch (p) {
+      Passage(:final lines) => lines,
+      Figure(:final box) => [box],
+    },
+  ));
+
+  /// "the whole paper, words from page 5 and a picture from page 7"
+  static String _along(bool paper, List<Part> parts) {
+    final all = {
+      if (paper) 'the whole paper',
+      for (final p in parts) p is Figure ? 'a picture from page ${p.page}' : 'words from page ${p.page}',
+    }.toList();
+    if (all.isEmpty) return 'nothing but the question and this chat';
+    return all.length == 1 ? all.single : '${all.take(all.length - 1).join(', ')} and ${all.last}';
+  }
+
+  Widget _foot(Ai ai, String? closed) {
+    final d = _desk, theme = Theme.of(context), paper = widget.paper, coming = _chats.coming[d.chat];
+    final why = closed != null ? '$closed Nothing of it is sent.' : ai.missing;
+    final model = ai.models.where((m) => m.id == _chats.modelOf(ai)).firstOrNull?.name;
+    final who = [ai.name, if (model != null) '($model)'].join(' ');
+    if (why != null) {
+      return Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          children: [
+            Expanded(child: Text(why, style: theme.textTheme.bodySmall)),
+            if (coming != null) _SendButton('Stop the answer', Icons.stop_rounded, () => _chats.stop(d.chat)),
+          ],
+        ),
+      );
+    }
+    if (paper == null) return const SizedBox(height: 8);
+    final untold = _folder?.untold(d.now?.turns ?? const []) ?? false;
+    return SafeArea(
+      top: false,
+      left: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (d.parts.isNotEmpty)
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 130),
+                child: SingleChildScrollView(
+                  child: Column(
+                    children: [
+                      for (final p in d.parts) _PartView(p, onTap: () => _goToPart(p), onRemove: () => d.remove(p)),
+                    ],
+                  ),
+                ),
+              ),
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: _look.field,
+                border: Border.all(color: _look.fieldEdge),
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(15, 4, 4, 4),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Expanded(
+                      child: CallbackShortcuts(
+                        bindings: {
+                          const SingleActivator(LogicalKeyboardKey.enter): () {
+                            // While a word is still being put together (Chinese, Japanese), Enter belongs to that.
+                            if (!d.field.value.composing.isValid || d.field.value.composing.isCollapsed) _send();
+                          },
+                        },
+                        child: TextField(
+                          controller: d.field,
+                          focusNode: d.focus,
+                          minLines: 1,
+                          maxLines: 6,
+                          textCapitalization: TextCapitalization.sentences,
+                          decoration: InputDecoration(
+                            hintText: _folder != null
+                                ? 'Ask about this folder'
+                                : d.parts.isEmpty
+                                ? 'Ask about this paper'
+                                : 'Ask about this passage',
+                            border: InputBorder.none,
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(vertical: 11),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    if (coming != null)
+                      _SendButton('Stop the answer', Icons.stop_rounded, () => _chats.stop(d.chat))
+                    else
+                      _SendButton('Send the question', Icons.arrow_upward_rounded, _send),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            if (_folder == null)
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  FilterChip(
+                    label: const Text('Whole paper'),
+                    selected: d.whole,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (on) => d.update(() => d.whole = on),
+                  ),
+                  ActionChip(
+                    label: const Text('Selected words'),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: widget.onWords,
+                  ),
+                  FilterChip(
+                    label: Text(widget.picking ? 'Draw a box on the page' : 'Mark a figure'),
+                    selected: widget.picking,
+                    showCheckmark: false,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: widget.onFigure == null ? null : (_) => widget.onFigure!(),
+                  ),
+                  ActionChip(
+                    label: const Text('This page'),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => d.add([paper.whole(paper.page)]),
+                  ),
+                ],
+              ),
+            const SizedBox(height: 4),
+            Text(
+              _folder != null
+                  ? 'To $who goes the text of the papers, without those left out.'
+                        '${untold ? ' Some earlier answers do not go along: a paper was closed or deleted since, or two devices asked at once.' : ''}'
+                  : 'To $who goes ${_along(d.whole, d.parts)}.',
+              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// At the end of the field.
+class _SendButton extends StatelessWidget {
+  const _SendButton(this.hint, this.icon, this.onTap);
+  final String hint;
+  final IconData icon;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    const look = GlassLook.chatLook, shape = BorderRadius.all(Radius.circular(15));
+    return Tooltip(
+      message: hint,
+      child: Semantics(
+        button: true,
+        // On a surface of its own: on the panel's, the dark field would lie over it.
+        child: Material(
+          type: MaterialType.transparency,
+          child: Ink(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              borderRadius: shape,
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [look.accentTop, look.accent],
+              ),
+            ),
+            child: InkWell(
+              onTap: onTap,
+              borderRadius: shape,
+              child: Icon(icon, size: 22, color: look.onAccent),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A passage or a figure that a question is about. With [onRemove] it belongs to the question that is being written.
+class _PartView extends StatelessWidget {
+  const _PartView(this.part, {required this.onTap, this.onRemove});
+  final Part part;
+  final VoidCallback onTap;
+  final VoidCallback? onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    const look = GlassLook.chatLook;
+    final theme = Theme.of(context), p = part, writing = onRemove != null;
+    final colour = writing ? look.onQuote : look.questionSoft;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: InkWell(
+        onTap: onTap,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(writing ? 9 : 0),
+          child: Container(
+            padding: EdgeInsets.fromLTRB(10, writing ? 7 : 1, 4, writing ? 7 : 1),
+            decoration: BoxDecoration(
+              color: writing ? look.quote : null,
+              border: Border(left: BorderSide(color: look.stripe, width: 3)),
+            ),
+            child: Row(
+              mainAxisSize: writing ? MainAxisSize.max : MainAxisSize.min,
+              children: [
+                Flexible(
+                  fit: writing ? FlexFit.tight : FlexFit.loose,
+                  child: Text(
+                    switch (p) {
+                      Passage(:final text) => '"$text"',
+                      Figure() => 'Picture of a marked area',
+                    },
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(color: colour),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  'p. ${p.page}',
+                  style: theme.textTheme.labelSmall?.copyWith(color: colour, fontWeight: FontWeight.w700),
+                ),
+                if (writing)
+                  IconButton(
+                    tooltip: 'Take away',
+                    visualDensity: VisualDensity.compact,
+                    iconSize: 16,
+                    onPressed: onRemove,
+                    icon: const Icon(Icons.close),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// One chat in a list.
+class ChatRow extends StatelessWidget {
+  const ChatRow(
+    this.chat, {
+    super.key,
+    required this.ai,
+    required this.onTap,
+    required this.onRename,
+    required this.onDelete,
+    this.paper,
+    this.selected = false,
+  });
+  final Chat chat;
+  final String ai;
+
+  /// Its title, where the list has chats of several.
+  final String? paper;
+  final bool selected;
+  final VoidCallback onTap, onRename, onDelete;
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+    dense: true,
+    selected: selected,
+    title: Text(chat.title, maxLines: 2, overflow: TextOverflow.ellipsis),
+    subtitle: Text([?paper, _date(chat.at), ai].join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis),
+    onTap: onTap,
+    trailing: PopupMenuButton<VoidCallback>(
+      tooltip: 'More',
+      onSelected: (f) => f(),
+      itemBuilder: (_) => [
+        PopupMenuItem(value: onRename, child: const Text('Change the title')),
+        PopupMenuItem(value: onDelete, child: const Text('Delete')),
+      ],
+    ),
+  );
+}

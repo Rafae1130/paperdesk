@@ -1,0 +1,593 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:file_selector/file_selector.dart' show XFile;
+import 'package:flutter/gestures.dart' show PointerDeviceKind, PointerScrollEvent;
+import 'package:flutter/rendering.dart' show OffsetLayer;
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' hide Ink;
+import 'package:paperdesk/app_services.dart';
+import 'package:paperdesk/core/annotation.dart';
+import 'package:paperdesk/main.dart';
+import 'package:paperdesk/ui/glass/glass.dart';
+import 'package:paperdesk/ui/glass/themes.dart';
+import 'package:paperdesk/ui/page_colours.dart';
+import 'package:paperdesk/ui/glass/library_parts.dart';
+import 'package:paperdesk/ui/page_layer.dart';
+import 'package:paperdesk/ui/page_map.dart';
+import 'package:paperdesk/ui/reader_controller.dart';
+import 'package:pdfrx/pdfrx.dart';
+
+import 'export_test.dart' show makePdf;
+
+/// The real screens. Tests run with Flutter's own checks on, which the finished app leaves out: a mistake they find may not show there.
+void main() {
+  late Directory dir;
+  late AppServices app;
+
+  setUp(() async {
+    dir = Directory.systemTemp.createTempSync('paperdesk_screens');
+    Pdfrx.cacheDirectoryPath ??= dir.path;
+    await pdfrxFlutterInitialize();
+    app = await AppServices.start(Options(['--data-dir=${dir.path}/library']));
+    await app.import(XFile(makePdf('${dir.path}/One page.pdf', 0)));
+  });
+
+  tearDown(() {
+    app.dispose();
+    try {
+      dir.deleteSync(recursive: true);
+    } on FileSystemException {
+      // Windows keeps files that are still open; the system clears its temporary folder.
+    }
+  });
+
+  /// Lets files be read, which a test's own clock does not wait for.
+  Future<void> until(WidgetTester t, bool Function() ready) async {
+    for (var i = 0; i < 100 && !ready(); i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    expect(ready(), isTrue);
+  }
+
+  late DateTime began;
+  Duration now(WidgetTester t) => t.binding.clock.now().difference(began);
+
+  Future<void> show(WidgetTester t) async {
+    began = t.binding.clock.now();
+    // The app itself cancels the touch of a resting hand; without this a test ignores that.
+    t.binding.shouldPropagateDevicePointerEvents = true;
+    addTearDown(() => t.binding.shouldPropagateDevicePointerEvents = false);
+    t.view
+      ..physicalSize = const Size(1280, 800)
+      ..devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(PaperdeskApp(app: app));
+    await t.pumpAndSettle();
+  }
+
+  testWidgets('a paper opens, takes a tool and closes', (t) async {
+    await show(t);
+    await t.tap(find.text('One page.pdf'));
+    await until(t, () => find.byType(PdfViewer).evaluate().isNotEmpty);
+    await t.tap(find.byTooltip('Pen'));
+    await t.pump();
+    expect(find.byType(Slider), findsOneWidget, reason: 'the width of the pen');
+    await t.tap(find.byTooltip('Back'));
+    await until(t, () => find.byTooltip('Pen').evaluate().isEmpty);
+    expect(find.text('One page.pdf'), findsOneWidget);
+    await t.pump(const Duration(seconds: 3)); // timers of the closed paper
+  });
+
+  /// Puts a finger or a pen down. The app looks at when things happen, which a test's events do not tell by themselves.
+  Future<TestGesture> down(WidgetTester t, Offset at, [PointerDeviceKind kind = PointerDeviceKind.touch]) async {
+    final g = await t.createGesture(kind: kind);
+    await g.down(at, timeStamp: now(t));
+    return g;
+  }
+
+  Future<void> openWith(WidgetTester t, String tool) async {
+    await show(t);
+    await t.tap(find.text('One page.pdf'));
+    await until(t, () => find.byType(PageLayer).evaluate().isNotEmpty);
+    await t.pump(const Duration(seconds: 3));
+    await t.tap(find.byTooltip(tool));
+    await t.pump(const Duration(seconds: 1));
+  }
+
+  // The viewer waits half a second for a long press of the hand, which must not swallow the pen's tap.
+  for (final (rested, what) in [
+    (null, 'without a hand'),
+    (100, 'with a hand'),
+    (420, 'just as the hand has rested for long'),
+  ]) {
+    testWidgets('the pen places a note $what', (t) async {
+      await openWith(t, 'Note');
+      final hand = rested == null ? null : await down(t, const Offset(720, 460));
+      await t.pump(Duration(milliseconds: rested ?? 0));
+      final pen = await down(t, const Offset(600, 400), PointerDeviceKind.stylus);
+      await t.pump(const Duration(milliseconds: 60));
+      await t.pump(const Duration(milliseconds: 60));
+      await pen.up(timeStamp: now(t));
+      await hand?.up(timeStamp: now(t));
+      await t.pump(const Duration(seconds: 1));
+      expect(find.byType(AlertDialog), findsOneWidget);
+    });
+  }
+
+  testWidgets('a hand that comes down after the pen does not disturb its tap', (t) async {
+    await openWith(t, 'Note');
+    final pen = await down(t, const Offset(600, 400), PointerDeviceKind.stylus);
+    await t.pump(const Duration(milliseconds: 60));
+    final hand = await down(t, const Offset(720, 460));
+    await t.pump(const Duration(milliseconds: 60));
+    await pen.up(timeStamp: now(t));
+    await hand.up(timeStamp: now(t));
+    await t.pump(const Duration(seconds: 1));
+    expect(find.byType(AlertDialog), findsOneWidget);
+  });
+
+  testWidgets('the pen writes while the hand rests, again and again', (t) async {
+    ReaderController.stylusSeen = false; // so that the first hand starts a line of its own, which must go again
+    await openWith(t, 'Pen');
+    for (var i = 0; i < 3; i++) {
+      final at = Offset(400, 300 + 50.0 * i);
+      final hand = await down(t, at + const Offset(300, 100));
+      await hand.moveBy(const Offset(3, 3), timeStamp: now(t));
+      await t.pump(const Duration(milliseconds: 200));
+      final pen = await down(t, at, PointerDeviceKind.stylus);
+      for (var n = 0; n < 40; n++) {
+        await pen.moveBy(const Offset(4, 1), timeStamp: now(t));
+        await t.pump(const Duration(milliseconds: 16));
+      }
+      await pen.up(timeStamp: now(t));
+      await hand.up(timeStamp: now(t));
+      await t.pump(const Duration(seconds: 1));
+    }
+    expect(app.store.marks(app.store.docs().single.id), 3);
+    await t.pump(const Duration(seconds: 3));
+  });
+
+  List<Map<String, Object?>> marks() => [
+    for (final r in app.store.recs(app.store.docs().single.id))
+      if (!r.deleted && !r.id.startsWith('meta:')) r.data!,
+  ];
+
+  // Another hand on the buttons, or a key: it is meant for the next stroke.
+  for (final (other, what) in [
+    (Tool.browse, 'reading'),
+    (Tool.highlight, 'the highlighter'),
+    (Tool.eraser, 'the eraser'),
+  ]) {
+    testWidgets('choosing $what while the pen is down keeps the stroke, in its colour and width', (t) async {
+      await openWith(t, 'Pen');
+      final reader = t.widget<PageLayer>(find.byType(PageLayer).first).reader;
+      final width = reader.penWidth;
+      final pen = await down(t, const Offset(500, 300), PointerDeviceKind.stylus);
+      for (var n = 0; n < 40; n++) {
+        await pen.moveBy(const Offset(4, 1), timeStamp: now(t));
+        await t.pump(const Duration(milliseconds: 16));
+        if (n == 20) {
+          reader
+            ..tool = other
+            ..pickColour(ReaderController.inkColours[3])
+            ..setPenWidth(5);
+        }
+      }
+      await pen.up(timeStamp: now(t));
+      await t.pump(const Duration(seconds: 1));
+      final all = marks();
+      expect(all, hasLength(1));
+      expect((all.single['k'], all.single['c'], all.single['w']), ('ink', ReaderController.inkColours[0], width));
+      final xs = [
+        for (final (i, v) in ((all.single['s']! as List).single as List).indexed)
+          if (i.isEven) v as num,
+      ];
+      expect(xs.last - xs.first, greaterThan(40), reason: 'all of the stroke, not only its first half');
+      expect(reader.tool, other, reason: 'and the next one is made with the new tool');
+      await t.pump(const Duration(seconds: 3));
+    });
+  }
+
+  /// Where a point of the page, in points from its lower left corner, is on the screen.
+  Offset onScreen(WidgetTester t, double x, double y) {
+    final layer = t.widget<PageLayer>(find.byType(PageLayer).first);
+    final at = t.getTopLeft(find.byType(PageLayer).first) + PageMap(layer.page, layer.size).toView((x: x, y: y));
+    expect((Offset.zero & t.view.physicalSize).contains(at), isTrue, reason: '$at is not on the screen');
+    return at;
+  }
+
+  testWidgets('a quick sweep of the eraser takes all it goes over, also between the places that are reported', (
+    t,
+  ) async {
+    await openWith(t, 'Eraser');
+    final reader = t.widget<PageLayer>(find.byType(PageLayer).first).reader;
+    for (var i = 0; i < 5; i++) {
+      reader.add(
+        Ink(
+          id: 'line$i',
+          page: 1,
+          color: 0xFF000000,
+          width: 1.5,
+          strokes: [
+            [(x: 100, y: 330 + 25.0 * i), (x: 200, y: 330 + 25.0 * i)],
+          ],
+        ),
+      );
+    }
+    await t.pump();
+    final pen = await down(t, onScreen(t, 150, 318), PointerDeviceKind.stylus);
+    await pen.moveTo(onScreen(t, 150, 442), timeStamp: now(t));
+    await t.pump(const Duration(milliseconds: 16));
+    await pen.up(timeStamp: now(t));
+    await t.pump(const Duration(seconds: 1));
+    expect(marks(), isEmpty);
+    reader.undo();
+    expect(marks(), hasLength(5), reason: 'as one step');
+    await t.pump(const Duration(seconds: 3));
+  });
+
+  /// The pixels that are really on the screen there, also those that a layer still shows from before.
+  Future<List<int>> shown(WidgetTester t, Rect area) async {
+    final screen = t.binding.renderViews.single.debugLayer! as OffsetLayer;
+    return (await t.runAsync(() async {
+      final image = await screen.toImage(area);
+      final data = await image.toByteData();
+      image.dispose();
+      return data!.buffer.asUint8List().toList();
+    }))!;
+  }
+
+  /// A stroke from the left to the right, with its end still down.
+  Future<TestGesture> draw(WidgetTester t, Offset from, [PointerDeviceKind kind = PointerDeviceKind.stylus]) async {
+    final pen = await down(t, from, kind);
+    for (var n = 0; n < 20; n++) {
+      await pen.moveBy(const Offset(5, 0), timeStamp: now(t));
+      await t.pump(const Duration(milliseconds: 16));
+    }
+    return pen;
+  }
+
+  // The marks may be right and the picture wrong: what is being drawn has a layer of its own.
+  for (final (what, go) in <(String, Future<void> Function(WidgetTester, ReaderController, Offset))>[
+    ('undone', (t, r, at) async => r.undo()),
+    (
+      'erased',
+      (t, r, at) async {
+        r.tool = Tool.eraser;
+        await t.pump();
+        final pen = await down(t, at + const Offset(50, -40), PointerDeviceKind.stylus);
+        await pen.moveTo(at + const Offset(50, 40), timeStamp: now(t));
+        await t.pump(const Duration(milliseconds: 16));
+        await pen.up(timeStamp: now(t));
+      },
+    ),
+  ]) {
+    testWidgets('the last stroke goes from the screen when it is $what', (t) async {
+      await openWith(t, 'Pen');
+      final reader = t.widget<PageLayer>(find.byType(PageLayer).first).reader, at = onScreen(t, 100, 400);
+      final area = at - const Offset(20, 20) & const Size(140, 40);
+      final bare = await shown(t, area);
+      await (await draw(t, at)).up(timeStamp: now(t));
+      await t.pump(const Duration(seconds: 1));
+      expect(marks(), hasLength(1));
+      expect(await shown(t, area), isNot(bare));
+      await go(t, reader, at);
+      await t.pump(const Duration(seconds: 1));
+      expect(marks(), isEmpty);
+      expect(await shown(t, area), bare);
+      await t.pump(const Duration(seconds: 3));
+    });
+  }
+
+  testWidgets('a stroke that the system breaks off goes from the screen', (t) async {
+    await openWith(t, 'Pen');
+    final at = onScreen(t, 100, 400), area = at - const Offset(20, 20) & const Size(140, 40);
+    final bare = await shown(t, area);
+    final pen = await draw(t, at);
+    expect(await shown(t, area), isNot(bare));
+    await pen.cancel(timeStamp: now(t));
+    await t.pump(const Duration(seconds: 1));
+    expect(marks(), isEmpty);
+    expect(await shown(t, area), bare);
+    await t.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('a highlight is on the screen once, as strong as it stays', (t) async {
+    await openWith(t, 'Highlight');
+    t.view.physicalSize = const Size(1280, 1200); // down to the words
+    await t.pump(const Duration(seconds: 1));
+    final reader = t.widget<PageLayer>(find.byType(PageLayer).first).reader, at = onScreen(t, 52, 224);
+
+    /// The colour between and around the letters.
+    Future<List<int>> colour() async {
+      final all = await shown(t, at - const Offset(0, 4) & const Size(30, 8)), many = <int, int>{};
+      for (var i = 0; i < all.length; i += 4) {
+        many.update(all[i] << 16 | all[i + 1] << 8 | all[i + 2], (n) => n + 1, ifAbsent: () => 1);
+      }
+      final most = many.entries.reduce((a, b) => a.value > b.value ? a : b).key;
+      return [most >> 16, most >> 8 & 255, most & 255];
+    }
+
+    expect(await colour(), [255, 255, 255]);
+    final pen = await down(t, at, PointerDeviceKind.stylus);
+    await pen.moveTo(onScreen(t, 84, 224), timeStamp: now(t));
+    var during = await colour();
+    for (var i = 0; i < 100 && during.last == 255; i++) {
+      // the text comes from another thread
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await t.pump(const Duration(milliseconds: 16));
+      during = await colour();
+    }
+    expect(during.last, lessThan(255));
+    await pen.up(timeStamp: now(t));
+    await until(t, () => marks().isNotEmpty);
+    await t.pump(const Duration(seconds: 1));
+    expect(await colour(), during);
+    reader.undo();
+    await t.pump(const Duration(seconds: 1));
+    expect(await colour(), [255, 255, 255]);
+    await t.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('a highlight is saved with its words, though the paper closes before its text has come', (t) async {
+    await openWith(t, 'Highlight');
+    t.view.physicalSize = const Size(1280, 1200); // down to the words
+    await t.pump(const Duration(seconds: 1));
+    final pen = await down(t, onScreen(t, 52, 224), PointerDeviceKind.stylus);
+    await pen.moveTo(onScreen(t, 84, 224), timeStamp: now(t));
+    await pen.up(timeStamp: now(t));
+    // The text comes from another thread, for which a test's own clock does not wait: so it is still under way here.
+    await t.tap(find.byTooltip('Back'));
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+    expect(find.byTooltip('Pen'), findsNothing);
+    expect(marks(), isEmpty);
+    await until(t, () => marks().isNotEmpty);
+    expect(marks().map((m) => m['t']), ['Hello']);
+    await t.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets(
+    'marks that are in the PDF itself are not drawn again, also while Drive has a newer PDF that cannot be had',
+    (t) async {
+      final d = app.store.docs().single;
+      for (final id in ['inside', 'own']) {
+        app.store.put(d.id, id, {
+          'k': 'ink',
+          'p': 1,
+          'c': 0xFF000000,
+          'w': 1.5,
+          's': [
+            [100, 330, 200, 330],
+          ],
+        });
+      }
+      app.store.setStored(
+        d.id,
+        d.path!,
+        file: d.file!,
+        base: d.base!,
+        from: 'an earlier one',
+        printed: {'inside': null},
+      );
+      await show(t);
+      await t.tap(find.text('One page.pdf'));
+      await until(t, () => find.byType(PageLayer).evaluate().isNotEmpty);
+      expect(t.widget<PageLayer>(find.byType(PageLayer).first).reader.all.map((a) => a.id), ['own']);
+      expect(find.textContaining('changed in Drive'), findsOneWidget);
+      expect(find.textContaining('part of this PDF'), findsOneWidget);
+      await t.pump(const Duration(seconds: 3));
+    },
+  );
+
+  testWidgets('a paper whose file is gone says so and closes', (t) async {
+    File(app.store.docs().single.path!).deleteSync();
+    await show(t);
+    await t.tap(find.text('One page.pdf'));
+    await until(t, () => find.textContaining('Could not open this paper').evaluate().isNotEmpty);
+    await until(t, () => find.byTooltip('Pen').evaluate().isEmpty);
+    await t.pumpAndSettle(const Duration(seconds: 1));
+  });
+
+  testWidgets('a damaged paper says so in plain words', (t) async {
+    File(app.store.docs().single.path!).writeAsStringSync('%PDF-1.7\nnothing more came');
+    await show(t);
+    await t.tap(find.text('One page.pdf'));
+    await until(t, () => find.textContaining('This PDF file is damaged').evaluate().isNotEmpty);
+    expect(find.textContaining('FPDF'), findsNothing);
+    expect(find.textContaining('Exception'), findsNothing);
+    await t.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('without Google Drive, "Sync now" offers to connect it', (t) async {
+    await show(t);
+    await t.tap(find.byTooltip('Sync now'));
+    await t.pumpAndSettle();
+    expect(find.text('Connect Google Drive'), findsOneWidget);
+    await t.tap(find.text('Cancel'));
+    await t.pumpAndSettle();
+    expect(find.text('Connect Google Drive'), findsNothing);
+  });
+
+  testWidgets('the switch changes the library at once, and a device set to dark changes nothing', (t) async {
+    t.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+    addTearDown(t.platformDispatcher.clearPlatformBrightnessTestValue);
+    await show(t);
+    GlassLook look() => GlassLook.of(t.element(find.byType(PlacesPanel)));
+    expect(look(), GlassLook.light);
+    await t.tap(find.text('Less movement and glass'));
+    await t.pump();
+    expect(look(), GlassLook.plain);
+    expect(MediaQuery.disableAnimationsOf(t.element(find.byType(PlacesPanel))), isTrue);
+    expect(app.store.kv('less_glass'), '1');
+    await t.tap(find.text('Less movement and glass'));
+    await t.pump();
+    expect(look(), GlassLook.light);
+  });
+
+  test('a dark theme turns scans, also those with words behind them, but neither figures nor dark slides', () async {
+    final paper = await PdfDocument.openFile('test/pdfs/scans.pdf');
+    addTearDown(paper.dispose);
+    expect(
+      [for (final p in paper.pages) await Darkening.of(p)],
+      [
+        Darkening.recolour, // words
+        Darkening.turn, // a scan
+        Darkening.turn, // one with words behind it
+        Darkening.recolour, // words and a dark photo
+        Darkening.recolour, // only a dark photo
+        Darkening.none, // a slide, white on dark blue
+      ],
+    );
+    // However the whole paper is drawn, every page is dark in the end: turned once more if it is light.
+    for (final p in paper.pages) {
+      final light = await PageLight.of(p);
+      expect(light.after(light.darkening), isFalse, reason: 'page ${p.pageNumber}');
+      expect(
+        [for (final d in Darkening.values) light.after(d)],
+        switch (p.pageNumber) {
+          1 || 4 => [false, false, true],
+          2 || 3 => [true, false, true],
+          5 => [false, true, false],
+          _ => [true, true, false],
+        },
+        reason: 'page ${p.pageNumber}',
+      );
+    }
+  });
+
+  testWidgets('Escape does what it is for, also while the hint of a button is shown', (t) async {
+    await show(t);
+    await t.tap(find.text('One page.pdf'));
+    await until(t, () => find.byType(PdfViewer).evaluate().isNotEmpty);
+    await t.tap(find.byTooltip('Search'));
+    await t.pump();
+    expect(find.byType(TextField), findsOneWidget);
+    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+    addTearDown(mouse.removePointer);
+    await mouse.addPointer(location: t.getCenter(find.byTooltip('Pen')));
+    await t.pump(const Duration(seconds: 2));
+    await t.pump(const Duration(milliseconds: 500)); // fully shown, as one that is still coming can go at once
+    expect(find.text('Pen'), findsNWidgets(2), reason: 'the tool and its hint');
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    for (var i = 0; i < 20; i++) {
+      await t.pump(const Duration(milliseconds: 16));
+    }
+    expect(find.byType(TextField), findsNothing, reason: 'the search is closed by the first press');
+    expect(find.text('Pen'), findsOneWidget, reason: 'and so is the hint');
+    await t.pump(const Duration(seconds: 2));
+  });
+
+  testWidgets('Escape closes a window by one press, also while a hint is shown in it', (t) async {
+    await show(t);
+    unawaited(
+      showDialog<void>(
+        context: t.element(find.byType(PlacesPanel)),
+        builder: (_) => const AlertDialog(
+          title: Tooltip(message: 'A hint', child: Text('A window')),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+    addTearDown(mouse.removePointer);
+    await mouse.addPointer(location: t.getCenter(find.text('A window')));
+    await t.pump(const Duration(seconds: 2));
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.text('A hint'), findsOneWidget);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle(const Duration(milliseconds: 20));
+    await t.pump(const Duration(milliseconds: 200));
+    await t.pumpAndSettle();
+    expect(find.text('A hint'), findsNothing);
+    expect(find.text('A window'), findsNothing);
+  });
+
+  testWidgets('Escape does nothing any more if what it was for is gone before the hint is', (t) async {
+    await show(t);
+    final place = t.element(find.byType(PlacesPanel));
+    void open(String name) => unawaited(
+      showDialog<void>(
+        context: place,
+        builder: (_) => AlertDialog(
+          title: Tooltip(message: 'Hint of $name', child: Text(name)),
+        ),
+      ),
+    );
+    open('Window 1');
+    await t.pumpAndSettle();
+    open('Window 2');
+    await t.pumpAndSettle();
+    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+    addTearDown(mouse.removePointer);
+    await mouse.addPointer(location: t.getCenter(find.text('Window 2')));
+    await t.pump(const Duration(seconds: 2));
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.text('Hint of Window 2'), findsOneWidget);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    Navigator.of(place, rootNavigator: true).pop(); // as by a click beside it
+    for (var i = 0; i < 40; i++) {
+      await t.pump(const Duration(milliseconds: 16));
+    }
+    expect(find.text('Window 2'), findsNothing);
+    expect(find.text('Window 1'), findsOneWidget);
+  });
+
+  testWidgets('a theme is chosen in the library or over a paper, and kept', (t) async {
+    await show(t);
+    GlassLook look(Finder f) => GlassLook.of(t.element(f));
+    await t.tap(find.byTooltip('Black'));
+    await t.pumpAndSettle();
+    expect(look(find.byType(PlacesPanel)).page, AppTheme.of('black').page);
+    expect(Theme.of(t.element(find.byType(PlacesPanel))).brightness, Brightness.dark);
+    expect(app.store.kv('theme'), 'black');
+    await t.tap(find.text('Less movement and glass'));
+    await t.pumpAndSettle();
+    expect(look(find.byType(PlacesPanel)), AppTheme.of('black').look(less: true));
+    await t.tap(find.text('Less movement and glass'));
+    await t.pumpAndSettle();
+
+    await t.tap(find.text('One page.pdf'));
+    await until(t, () => find.byType(PdfViewer).evaluate().isNotEmpty);
+    PdfViewerParams params() => t.widget<PdfViewer>(find.byType(PdfViewer)).params;
+    expect(params().darkMode?.toneCurve, AppTheme.of('black').page.curve);
+    await t.tap(find.byTooltip('Theme'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Cyan'));
+    await t.pumpAndSettle();
+    expect((params().darkMode, params().pageImageColorFilter), (null, AppTheme.of('cyan').page.filter));
+    expect(app.store.kv('theme'), 'cyan');
+    await t.tap(find.byTooltip('Back'));
+    await until(t, () => find.byType(PdfViewer).evaluate().isEmpty);
+
+    await t.pumpWidget(const SizedBox());
+    await show(t);
+    expect(look(find.byType(PlacesPanel)).page, AppTheme.of('cyan').page);
+    await t.pump(const Duration(seconds: 2)); // the reader's own clock, for papers that open slowly
+  });
+
+  testWidgets('the page and the number of pages are there from the start', (t) async {
+    await openWith(t, 'Read and select');
+    expect(find.textContaining(RegExp(r'^1 / \d+$')), findsOneWidget);
+    await t.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('a notch of the wheel moves the page by all of it, gliding', (t) async {
+    await openWith(t, 'Read and select');
+    final viewer = t.widget<PdfViewer>(find.byType(PdfViewer)).controller!;
+    double top() => viewer.visibleRect.top * viewer.currentZoom;
+    final from = top();
+    await t.sendEventToBinding(const PointerScrollEvent(position: Offset(640, 400), scrollDelta: Offset(0, 100)));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 50));
+    expect(top() - from, inExclusiveRange(5, 95));
+    for (var i = 0; i < 60; i++) {
+      await t.pump(const Duration(milliseconds: 16));
+    }
+    expect(top() - from, closeTo(100, 1));
+    await t.pump(const Duration(seconds: 3));
+  });
+}
