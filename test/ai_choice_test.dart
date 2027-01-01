@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -13,6 +14,7 @@ import 'package:paperdesk/ai/gpt.dart';
 import 'package:paperdesk/ai/gpt_access.dart';
 import 'package:paperdesk/ai/paper.dart';
 import 'package:paperdesk/core/store.dart';
+import 'package:paperdesk/ui/field_rim.dart';
 import 'package:paperdesk/ui/glass/glass_look.dart';
 import 'package:sqlite3/sqlite3.dart';
 
@@ -137,6 +139,43 @@ void main() {
     expect((chats.modelOf(gpt), chats.modelNow(gpt)!.id), (null, 'sol'));
     gpt.models = const [];
     expect((chats.modelOf(gpt), chats.modelNow(gpt), chats.strengthOf(gpt)), ('mini', null, null));
+  });
+
+  testWidgets('all of the box around the question belongs to the field', (tester) async {
+    final desk = ChatDesk(chats, doc);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Material(
+          child: ChatPanel(desk: desk, paper: _Paper(store, doc), onClose: () {}),
+        ),
+      ),
+    );
+    // A finger counts like a mouse only in a browser.
+    Future<void> tap(Offset at) async {
+      await tester.tapAt(at, kind: PointerDeviceKind.mouse);
+      await tester.pumpAndSettle();
+    }
+
+    final box = tester.getRect(find.byType(FieldRim)), send = tester.getRect(find.byTooltip('Send the question'));
+    final rim = {
+      'left': Offset(box.left + 3, box.center.dy),
+      'top': Offset(box.center.dx, box.top + 2),
+      'bottom': Offset(box.center.dx, box.bottom - 2),
+      'beside the button': Offset(send.left - 2, box.center.dy),
+      'below the button': Offset(send.center.dx, box.bottom - 2),
+    };
+    for (final MapEntry(key: where, value: at) in rim.entries) {
+      await tap(box.topCenter - const Offset(0, 40));
+      expect(desk.focus.hasFocus, false, reason: 'a tap beside the box ends the typing');
+      await tap(at);
+      expect(desk.focus.hasFocus, true, reason: '$where: brings the keyboard');
+      await tap(at);
+      expect(desk.focus.hasFocus, true, reason: '$where: and keeps it');
+    }
+    await tap(send.center);
+    expect(desk.focus.hasFocus, false, reason: 'sending puts the keyboard away');
+    await tester.pumpWidget(const SizedBox());
+    desk.dispose();
   });
 
   testWidgets('the chat is closed while the list of models is on its way', (tester) async {

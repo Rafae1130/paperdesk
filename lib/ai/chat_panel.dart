@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../core/store.dart';
 import '../ui/glass/glass_look.dart';
+import '../ui/field_rim.dart';
 import '../ui/mark_text.dart' show editText;
 import '../ui/message.dart';
 import 'ai.dart';
@@ -277,6 +278,12 @@ class _ChatPanelState extends State<ChatPanel> {
     _then = null;
     _desk.update(() => _desk.signingIn = false);
     then?.call();
+  }
+
+  /// The button lies in the box of the field, but the keyboard goes away with it, so that the answer can be seen.
+  void _pressed(VoidCallback what) {
+    _desk.focus.unfocus();
+    what();
   }
 
   Future<void> _send() async {
@@ -1028,50 +1035,53 @@ class _ChatPanelState extends State<ChatPanel> {
                   ),
                 ),
               ),
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: _look.field,
-                border: Border.all(color: _look.fieldEdge),
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(15, 4, 4, 4),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Expanded(
-                      child: CallbackShortcuts(
-                        bindings: {
-                          const SingleActivator(LogicalKeyboardKey.enter): () {
-                            // While a word is still being put together (Chinese, Japanese), Enter belongs to that.
-                            if (!d.field.value.composing.isValid || d.field.value.composing.isCollapsed) _send();
+            FieldRim(
+              focus: d.focus,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: _look.field,
+                  border: Border.all(color: _look.fieldEdge),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(15, 4, 4, 4),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Expanded(
+                        child: CallbackShortcuts(
+                          bindings: {
+                            const SingleActivator(LogicalKeyboardKey.enter): () {
+                              // While a word is still being put together (Chinese, Japanese), Enter belongs to that.
+                              if (!d.field.value.composing.isValid || d.field.value.composing.isCollapsed) _send();
+                            },
                           },
-                        },
-                        child: TextField(
-                          controller: d.field,
-                          focusNode: d.focus,
-                          minLines: 1,
-                          maxLines: 6,
-                          textCapitalization: TextCapitalization.sentences,
-                          decoration: InputDecoration(
-                            hintText: _folder != null
-                                ? 'Ask about this folder'
-                                : d.parts.isEmpty
-                                ? 'Ask about this paper'
-                                : 'Ask about this passage',
-                            border: InputBorder.none,
-                            isDense: true,
-                            contentPadding: const EdgeInsets.symmetric(vertical: 11),
+                          child: TextField(
+                            controller: d.field,
+                            focusNode: d.focus,
+                            minLines: 1,
+                            maxLines: 6,
+                            textCapitalization: TextCapitalization.sentences,
+                            decoration: InputDecoration(
+                              hintText: _folder != null
+                                  ? 'Ask about this folder'
+                                  : d.parts.isEmpty
+                                  ? 'Ask about this paper'
+                                  : 'Ask about this passage',
+                              border: InputBorder.none,
+                              isDense: true,
+                              contentPadding: const EdgeInsets.symmetric(vertical: 11),
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 6),
-                    if (coming != null)
-                      _SendButton('Stop the answer', Icons.stop_rounded, () => _chats.stop(d.chat))
-                    else
-                      _SendButton('Send the question', Icons.arrow_upward_rounded, _send),
-                  ],
+                      const SizedBox(width: 6),
+                      if (coming != null)
+                        _SendButton('Stop the answer', Icons.stop_rounded, () => _pressed(() => _chats.stop(d.chat)))
+                      else
+                        _SendButton('Send the question', Icons.arrow_upward_rounded, () => _pressed(_send)),
+                    ],
+                  ),
                 ),
               ),
             ),
