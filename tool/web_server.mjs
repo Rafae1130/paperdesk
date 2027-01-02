@@ -1,7 +1,7 @@
 // Serves the browser version on this computer the way Cloudflare Pages does, with its sign-in helper (web/_worker.js):
 //
 //   node tool/web_server.mjs [--port=8090] [--root=build/web] [--google=http://127.0.0.1:8099] [--https=FOLDER]
-//                            [--openai=http://127.0.0.1:8097] [--slow=MILLISECONDS, for each file]
+//                            [--openai=http://127.0.0.1:8097] [--slow=MILLISECONDS, for each file] [--little-room]
 //
 // --google is a stand-in for Google's sign-in (tool/fake_drive.dart). Without it, signing in says that it is not set up.
 // --https is for Safari's engine, which keeps the sign-in cookie only then. FOLDER has key.pem and cert.pem. The stand-in Drive is
@@ -20,6 +20,10 @@ const port = Number(option('port', '8090'));
 const google = option('google');
 const secure = option('https');
 const slow = Number(option('slow', '0'));
+// As on an iPad: no memory that may grow to more than 1 GB, if it is of the kind that threads can share.
+const room = process.argv.includes('--little-room') ? `{ const M = WebAssembly.Memory; WebAssembly.Memory = function (w) {
+  if (w.shared && w.maximum > 16384) throw new RangeError('Out of memory'); return new M(w); }; WebAssembly.Memory.prototype = M.prototype; }
+` : '';
 const openai = option('openai'); // a stand-in for OpenAI (tool/fake_openai.mjs), for the chat
 
 const TYPES = {
@@ -39,7 +43,7 @@ async function asset(request) {
     try {
       const body = await readFile(file);
       if (slow && !name.endsWith('sw.js')) await new Promise((done) => setTimeout(done, slow));
-      return new Response(body, { headers: { 'Content-Type': TYPES[path.extname(file)] ?? 'application/octet-stream' } });
+      return new Response(name.endsWith('/speech/hear.js') ? room + body : body, { headers: { 'Content-Type': TYPES[path.extname(file)] ?? 'application/octet-stream' } });
     } catch {
       // Try the next name.
     }

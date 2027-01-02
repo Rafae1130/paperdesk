@@ -12,6 +12,7 @@ import 'package:paperdesk/ui/glass/screen_route.dart';
 import 'package:paperdesk/ui/glass/side_panel.dart';
 import 'package:paperdesk/ui/glass/spring.dart';
 import 'package:paperdesk/ui/glass/tool_bar.dart';
+import 'package:paperdesk/ui/glass/writing_room.dart';
 import 'package:paperdesk/ui/options_card.dart';
 import 'package:paperdesk/ui/pages_control.dart';
 import 'package:paperdesk/ui/reader_controller.dart';
@@ -569,6 +570,36 @@ void main() {
       await t.timedDrag(find.text(what), by, const Duration(milliseconds: 400), warnIfMissed: false);
       await t.pumpAndSettle();
     }
+
+    for (final floats in [true, false]) {
+      testWidgets('a keyboard leaves the saved window alone (floats: $floats)', (t) async {
+        final spot = ValueNotifier<Offset?>(const Offset(0.4, 0.9));
+        final size = ValueNotifier<(double, double?)>((380, 430));
+        await t.pumpWidget(window(spot: spot, size: size, floats: floats));
+        final home = glass(t), field = t.element(find.text('chat'));
+        final change = field.getInheritedWidgetOfExactType<WritingRoom>()!.change;
+        change(const WritingView(0, 10));
+        await t.pump();
+        expect(glass(t), Rect.fromLTWH(home.left, 6, home.width, 62));
+        change(const WritingView(180, 260));
+        await t.pump();
+        expect(glass(t), Rect.fromLTWH(home.left, 186, home.width, 240));
+        expect(t.element(find.text('chat')), same(field));
+        change(null);
+        await t.pump();
+        expect(glass(t).height, 240, reason: 'it may be about to be closed');
+        await t.pump(const Duration(milliseconds: 260));
+        expect(glass(t), home);
+        expect(spot.value, const Offset(0.4, 0.9));
+        expect(size.value, (380.0, 430.0));
+      });
+    }
+
+    test('the keyboard leaves room below the top bar, also in portrait', () {
+      const home = Rect.fromLTWH(300, 90, 380, 700);
+      expect(const WritingView(0, 203).fit(home, 56, 737), const Rect.fromLTWH(300, 0, 380, 147));
+      expect(const WritingView(0, 590).fit(home, 56, 1124), const Rect.fromLTWH(300, 0, 380, 534));
+    });
 
     testWidgets('goes where its upper end is dragged, stays on the screen, and comes back into its corner', (t) async {
       final spot = ValueNotifier<Offset?>(null), told = <bool>[];

@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart';
 
+import '../core/problem_log.dart';
 import 'ai.dart';
 import 'chat.dart';
 import 'chat_panel.dart' show ChatDesk;
@@ -13,9 +14,13 @@ enum VoiceStep {
   /// What turns speech into text is being fetched, or started.
   begins,
   listens,
+  needsTap,
 
   /// Somebody speaks.
   hears,
+
+  /// The user has sent it, and the last of it is being written down.
+  sends,
 
   /// The AI has the question.
   thinks,
@@ -54,10 +59,14 @@ class VoiceChat extends ChangeNotifier implements VoiceNews {
   /// An iPad takes the microphone away from an app that is not in front.
   AppLifecycleListener? _life;
 
+  bool get _listening => const {VoiceStep.listens, VoiceStep.hears, VoiceStep.sends}.contains(_step);
+
   void _go(VoiceStep to) {
     if (_step == to) return;
     _step = to;
-    _voice!.listen(to == VoiceStep.listens || to == VoiceStep.hears);
+    _voice!.listen(_listening);
+    if (_listening) problems.doing(Doing.listens);
+    if (to == VoiceStep.speaks) problems.doing(Doing.reads);
     if (to != VoiceStep.hears) level.value = 0;
     notifyListeners();
   }
@@ -93,6 +102,27 @@ class VoiceChat extends ChangeNotifier implements VoiceNews {
     if (on(desk)) end();
   }
 
+  @override
+  void needsTap() {
+    if (!_listening) return;
+    _go(VoiceStep.needsTap);
+    _voice!.close();
+  }
+
+  void goOn() {
+    if (_step != VoiceStep.needsTap) return;
+    part = null;
+    _voice!.open(this);
+    _go(VoiceStep.begins);
+  }
+
+  /// Sends what was said so far, without waiting for a pause.
+  void send() {
+    if (_step != VoiceStep.hears) return;
+    _go(VoiceStep.sends);
+    _voice!.finish();
+  }
+
   /// Ends the answer, and listens again.
   void interrupt() {
     final desk = _desk;
@@ -121,11 +151,12 @@ class VoiceChat extends ChangeNotifier implements VoiceNews {
   @override
   void speaks(bool on) {
     if (on && _step == VoiceStep.listens) _go(VoiceStep.hears);
-    if (!on && _step == VoiceStep.hears) _go(VoiceStep.listens);
+    if (!on && (_step == VoiceStep.hears || _step == VoiceStep.sends)) _go(VoiceStep.listens);
   }
 
   @override
   void loud(double level) {
+    if (_step == VoiceStep.sends) return;
     // Ordinary speech is about 0.05 to 0.2.
     final now = (level * 6).clamp(0.0, 1.0);
     this.level.value += (now - this.level.value) * (now > this.level.value ? 0.6 : 0.25);
@@ -134,6 +165,7 @@ class VoiceChat extends ChangeNotifier implements VoiceNews {
   @override
   void failed(String why) {
     if (_step == null) return;
+    problems.errorText('VoiceChatEnded', why, null);
     problem = why;
     end();
   }
@@ -146,7 +178,7 @@ class VoiceChat extends ChangeNotifier implements VoiceNews {
   @override
   Future<void> said(String text) async {
     final desk = _desk, paper = _paper;
-    if (desk == null || paper == null || _step != VoiceStep.listens && _step != VoiceStep.hears) return;
+    if (desk == null || paper == null || !_listening) return;
     final ask = ++_asked, chat = desk.chat;
     _answer = SpokenAnswer();
     _written = false;

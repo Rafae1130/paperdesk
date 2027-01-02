@@ -22,6 +22,8 @@ PanelGlide panelGlide(TickerProvider vsync, VoidCallback onRest) => PageGlide(on
 /// however busy the program is. A canvas is as large as the screen, and swipes below it would wait for the program; so as long as nothing
 /// else is drawn there, it is cut down to the panel.
 ///
+/// A field of the browser that is on the panel (see AskField) is no part of that canvas and is moved along with it.
+///
 /// Below the panel lies an element, so that touches on the panel do not reach the pages. It is the panel's glass, and the app draws only what
 /// is on it: so the glass can follow a finger that makes it larger, and what is on it is laid out anew as often as the device can do that.
 class PageGlide implements PanelGlide {
@@ -61,15 +63,23 @@ class PageGlide implements PanelGlide {
   /// How large the things on it are laid out while it changes its size; null for as large as it is.
   final _inside = ValueNotifier<Size?>(null);
 
-  String _shift(double at, {required bool canvas}) {
+  String _shift(double at, _On on) {
     if (_into case final to?) {
       // From the upper left corner of the element to that of the page, as it is there that the way is counted from.
-      final o = canvas ? _place.topLeft : _place.topLeft + _margin.topLeft;
+      final o = switch (on) {
+        _On.glass => _place.topLeft + _margin.topLeft,
+        _On.canvas => _place.topLeft,
+        _On.field => -_page,
+      };
       return cssMatrix(genie(_place, to, 1 - at), o);
     }
-    final by = canvas ? _carried : _now.topLeft - _place.topLeft, x = (1 - at) * _away + by.dx;
-    return 'translate(${x.toStringAsFixed(2)}px, ${by.dy.toStringAsFixed(2)}px)';
+    final by = _by(at, on);
+    return 'translate(${by.dx.toStringAsFixed(2)}px, ${by.dy.toStringAsFixed(2)}px)';
   }
+
+  /// How far it is from its place, unless it goes into its button.
+  Offset _by(double at, _On on) =>
+      (on == _On.glass ? _now.topLeft - _place.topLeft : _carried).translate((1 - at) * _away, 0);
 
   /// A finger has the left corner: what is on it keeps to the right edge, and is laid out from there. To the left it would otherwise be drawn
   /// over the edge of the screen, and that part would be missing.
@@ -96,7 +106,7 @@ class PageGlide implements PanelGlide {
     _at = at;
     final now = _held?.value;
     _shield.style
-      ..transform = _shift(at, canvas: false)
+      ..transform = _shift(at, _On.glass)
       ..width = now == null ? '' : '${now.width - _margin.horizontal}px'
       ..height = now == null ? '' : '${now.height - _margin.vertical}px';
     if (_owner != this) return;
@@ -117,7 +127,9 @@ class PageGlide implements PanelGlide {
   /// The numbers are not put where all of the app could inherit them: the browser would go through every word of the pages for that, and
   /// that took longer than all the rest together.
   void _cutTo() {
-    final held = _held?.value, to = _shift(_at, canvas: true);
+    final held = _held?.value, to = _shift(_at, _On.canvas), by = _by(_at, _On.field);
+    // Flutter places a field by its `transform`, which is not to be touched.
+    final toField = '${by.dx.toStringAsFixed(2)}px ${by.dy.toStringAsFixed(2)}px';
     final box = held == null ? _drawnAt : _margin.deflateRect(held).shift(_page - _carried).intersect(_drawnAt);
     String px(double v) => held == null ? '${v}px' : '${v.toStringAsFixed(2)}px';
     final cut = {
@@ -127,7 +139,7 @@ class PageGlide implements PanelGlide {
       '--panel-height': px(box.height),
     };
     if (held != null) {
-      final now = [for (final e in _canvases) e as web.HTMLElement];
+      final now = _canvases;
       // Safari draws a canvas anew for each of these numbers, even if it is the same as before. To move it, its place is enough.
       final known = listEquals(now, _own);
       for (final e in now) {
@@ -135,6 +147,9 @@ class PageGlide implements PanelGlide {
           if (!known || _cutAt[key] != value) e.style.setProperty(key, value);
         }
         e.style.transform = to;
+      }
+      for (final e in _fields) {
+        e.style.setProperty('translate', toField);
       }
       _own = now;
       _cutAt = cut;
@@ -144,6 +159,10 @@ class PageGlide implements PanelGlide {
     if (_rule case final rule?) {
       cut.forEach((name, value) => rule.setProperty(name, value));
       rule.setProperty('--panel-at', to);
+    }
+    _fieldRule?.setProperty('translate', toField);
+    for (final e in _fields) {
+      e.style.removeProperty('translate');
     }
     for (final e in _own) {
       for (final name in cut.keys) {
@@ -226,15 +245,21 @@ class PageGlide implements PanelGlide {
     // Once it is away it need not swing out.
     bool over(int i) => way.isDone(i / 60) || target == 0 && i > 0 && way.x(i / 60) <= 0;
     final steps = [for (var i = 0; i < 180 && !over(i); i++) way.x(i / 60), target];
-    JSObject frames(bool canvas) =>
+    // A field keeps the [place] that Flutter has given it, and has all of its way from here meanwhile.
+    JSObject frames(_On on, [String? place]) =>
         [
               for (final s in steps)
-                {'transform': _shift(s, canvas: canvas), 'opacity': _into == null ? 1 : genieShown(1 - s)},
+                {
+                  'transform': place == null ? _shift(s, on) : '${_shift(s, on)} $place',
+                  if (place != null) 'translate': '0px 0px',
+                  'opacity': _into == null ? 1 : genieShown(1 - s),
+                },
             ].jsify()!
             as JSObject;
     final time = 1000 / 60 * (steps.length - 1);
     final how = web.KeyframeAnimationOptions(duration: time.toJS, easing: 'linear');
-    final shield = frames(false), canvas = frames(true);
+    final shield = frames(_On.glass), canvas = frames(_On.canvas);
+    final fields = [for (final e in _fields) (e, frames(_On.field, e.style.transform))];
     _into = null;
     _put(target);
     _way = way;
@@ -244,6 +269,8 @@ class PageGlide implements PanelGlide {
       _shield.animate(shield, how),
       if (_owner == this)
         for (final e in _canvases) e.animate(canvas, how),
+      if (_owner == this)
+        for (final (e, field) in fields) e.animate(field, how),
     ];
     void end() {
       if (!identical(own, _running)) return;
@@ -375,15 +402,24 @@ class PageGlide implements PanelGlide {
 
   static web.HTMLElement? get _pane => web.document.querySelector('flt-glass-pane') as web.HTMLElement?;
   static const _above = 'flt-canvas-container ~ flt-canvas-container', _attribute = 'data-panel';
+
+  /// What holds a field of the browser that is drawn on the panel: as large as the screen, and cut to the panel.
+  static const _field = '$_above ~ flt-clip';
   static bool _styled = false;
 
   /// What holds for the canvases above the pages.
   static web.CSSStyleDeclaration? _rule;
 
-  List<web.Element> get _canvases {
-    final found = _pane?.shadowRoot?.querySelectorAll(_above);
-    return [for (var i = 0; i < (found?.length ?? 0); i++) found!.item(i)! as web.Element];
+  /// The same for the fields.
+  static web.CSSStyleDeclaration? _fieldRule;
+
+  static List<web.HTMLElement> _all(String which) {
+    final found = _pane?.shadowRoot?.querySelectorAll(which);
+    return [for (var i = 0; i < (found?.length ?? 0); i++) found!.item(i)! as web.HTMLElement];
   }
+
+  List<web.HTMLElement> get _canvases => _all(_above);
+  List<web.HTMLElement> get _fields => _all(_field);
 
   /// Nothing but the panel is drawn there. Menus and questions need all of the canvas, also while they go away.
   bool _alone = true, _whole = false;
@@ -412,9 +448,13 @@ class PageGlide implements PanelGlide {
           ..textContent =
               ':host([$_attribute]) $_above { position: absolute; left: var(--panel-left); top: var(--panel-top); width: var(--panel-width); '
               'height: var(--panel-height); overflow: hidden; transform-origin: 0 0; transform: var(--panel-at) } '
-              ':host([$_attribute]) $_above canvas { left: calc(-1 * var(--panel-left)) !important; top: calc(-1 * var(--panel-top)) !important }',
+              ':host([$_attribute]) $_above canvas { left: calc(-1 * var(--panel-left)) !important; top: calc(-1 * var(--panel-top)) !important } '
+              ':host([$_attribute]) $_field { transform-origin: 0 0 }',
       );
-      _rule = (style.sheet?.cssRules.item(0) as web.CSSStyleRule?)?.style as web.CSSStyleDeclaration?;
+      web.CSSStyleDeclaration? rule(int n) =>
+          (style.sheet?.cssRules.item(n) as web.CSSStyleRule?)?.style as web.CSSStyleDeclaration?;
+      _rule = rule(0);
+      _fieldRule = rule(2);
     }
     if (!_alone) {
       _mark(false);
@@ -453,6 +493,9 @@ class PageGlide implements PanelGlide {
     gone();
   }
 }
+
+/// What is moved: the panel's glass, the canvas with what the app draws on it, or a field of the browser between the two.
+enum _On { glass, canvas, field }
 
 /// Takes touches where a finger has carried the panel and as large as it has made it, also beyond the place that it still has for the app.
 class _WhereCarried extends SingleChildRenderObjectWidget {

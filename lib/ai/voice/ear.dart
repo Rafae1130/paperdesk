@@ -118,7 +118,7 @@ class Ear {
 
   // Who speaks when. All in steps of 32 ms.
 
-  bool _on = false, _speaks = false, _busy = false, _closed = false;
+  bool _on = false, _speaks = false, _busy = false, _closed = false, _finished = false;
   final _waiting = <Float32List>[];
   Float32List _rest = Float32List(0), _context = Float32List(64), _state = Float32List(256);
   List<Float32List> _kept = [];
@@ -130,7 +130,7 @@ class Ear {
     _rest = Float32List(0);
     _context = Float32List(64);
     _kept = [];
-    _speaks = false;
+    _speaks = _finished = false;
     _silent = _spoken = 0;
     _draft = null;
   }
@@ -144,8 +144,16 @@ class Ear {
   }
 
   void hear(Float32List sound) {
-    if (!_on || _closed) return;
+    if (!_on || _closed || _finished) return;
     _waiting.add(sound);
+    if (!_busy) unawaited(_work());
+  }
+
+  /// What was said so far becomes text at once, and what comes before it is done does not count.
+  void finish() {
+    if (!_on || _closed || _finished) return;
+    _finished = true;
+    if (_spoken < _steps(_least)) _draft = null; // it does count
     if (!_busy) unawaited(_work());
   }
 
@@ -191,15 +199,18 @@ class Ear {
     _busy = true;
     while (!_closed) {
       _listen();
-      final full = _kept.length >= _steps(_most);
+      final full = _finished || _kept.length >= _steps(_most);
       if (!_on || !_speaks) {
-        if (_waiting.isEmpty || !_on) break;
+        if (_waiting.isEmpty || !_on) {
+          _finished = false;
+          break;
+        }
       } else if ((_silent >= _steps(_pause) || full) && _draft?.at != _spoken) {
         final at = _spoken, sound = Float32List(_kept.length * _step);
         for (final (i, k) in _kept.indexed) {
           sound.setAll(i * _step, k);
         }
-        final text = _spoken < _steps(_least)
+        final text = _spoken < _steps(_least) && !_finished
             ? ''
             : await _write(sound, () async {
                 await Future<void>.delayed(Duration.zero); // what was said meanwhile comes in

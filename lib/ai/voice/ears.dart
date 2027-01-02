@@ -41,6 +41,7 @@ class Ears {
   void _tell(Object what) => _to == null ? _told.add(what) : _to!.send(what);
   void listen(bool on) => _tell(on);
   void hear(Float32List sound) => _tell(sound);
+  void finish() => _tell('finish');
 
   void close() {
     _closed = true;
@@ -140,6 +141,8 @@ Future<void> _work((SendPort, String, String) from) async {
         ear?.listen(b);
       case final Float32List sound:
         ear?.hear(sound);
+      case 'finish':
+        ear?.finish();
       default:
         closed = true;
         ear?.close();

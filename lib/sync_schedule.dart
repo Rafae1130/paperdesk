@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import 'core/problem_log.dart';
 import 'core/remote.dart';
 import 'core/store.dart';
 import 'core/sync_engine.dart';
@@ -117,6 +118,7 @@ class SyncSchedule {
     _next?.cancel();
     _due = null;
     state.value = SyncState.syncing;
+    problems.doing(Doing.syncs);
     problem = null;
     try {
       await _engine!.sync();
@@ -135,6 +137,7 @@ class SyncSchedule {
       _failures++;
       problem = '$e';
       state.value = SyncState.problem;
+      problems.error(e, s);
       debugPrint('Sync failed: $e\n$s');
     } finally {
       _running = false;

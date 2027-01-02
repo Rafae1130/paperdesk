@@ -15,6 +15,7 @@ import '../ai/paper.dart';
 import '../app_services.dart';
 import '../core/annotation.dart';
 import '../core/pdf_export.dart' if (dart.library.js_interop) '../core/pdf_export_web.dart';
+import '../core/problem_log.dart';
 import '../core/store.dart';
 import '../platform/platform.dart';
 import 'broken_paper.dart';
@@ -102,6 +103,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   @override
   void initState() {
     super.initState();
+    problems.watch(Doing.opensPaper, const Duration(seconds: 2));
     _reader.addListener(_changed);
     _pages
       ..addListener(_refresh)
@@ -246,6 +248,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   );
 
   void _moved() {
+    problems.doing(Doing.scrolls);
     if (_viewer.isReady) _motion.scrolled(_viewer.visibleRect.top * _viewer.currentZoom);
   }
 
@@ -328,6 +331,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   @override
   void dispose() {
+    problems.watch(Doing.closesPaper, const Duration(seconds: 1));
     _pageSaver?.cancel();
     _news?.cancel();
     _savePage();
@@ -545,6 +549,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                           Positioned.fill(
                             child: SidePanel(
                               open: (_chatting || _listing) && wide,
+                              chat: _chatting,
                               onOpen: _chatLast ? _chat : _list,
                               width: _chatting ? chatWidth : _listWidth,
                               surface: _chatting ? GlassLook.of(context).chat : null,

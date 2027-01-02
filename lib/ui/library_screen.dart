@@ -274,6 +274,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
           Positioned.fill(
             child: SidePanel(
               open: asking,
+              chat: true,
               floats: false, // over the list it would hide the signs at the right
               onOpen: (on) => setState(() => _asking = on),
               width: chat,

@@ -16,6 +16,7 @@ import 'glass/glass_menu.dart';
 import 'glass/themes.dart';
 import 'message.dart';
 import 'near_devices.dart';
+import 'problems.dart';
 
 /// Whether edits have reached the cloud, for one paper or for the whole library without [docId], and a button to sync now.
 class SyncBadge extends StatelessWidget {
@@ -90,6 +91,7 @@ class SyncBadge extends StatelessWidget {
           value: () => connectDrive(context, app),
           child: Text(state == SyncState.off ? 'Connect Google Drive' : 'Sign in to Google again'),
         ),
+        PopupMenuItem(value: () => showProblems(context), child: const Text('Problems on this device')),
       ],
     );
   }

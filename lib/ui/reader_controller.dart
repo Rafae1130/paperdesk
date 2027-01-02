@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:pdfrx/pdfrx.dart';
 
 import '../core/annotation.dart';
+import '../core/problem_log.dart';
 import '../core/records.dart';
 import '../core/store.dart';
 import '../core/timings.dart';
@@ -333,6 +334,7 @@ class ReaderController extends ChangeNotifier {
 
   void _commit(List<_Edit> edits, [Annotation? shown]) {
     if (edits.isEmpty) return;
+    problems.doing(Doing.marks);
     if (_closed) {
       for (final e in edits) {
         store.put(docId, e.id, e.after);

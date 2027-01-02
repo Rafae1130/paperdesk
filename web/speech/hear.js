@@ -8,6 +8,17 @@ const RATE = 16000, STEP = 512, LAYERS = 8, HEADS = 8, WIDE = 52;
 const PAUSE = 0.4, QUIET = 1.1, LEAST = 0.25, MOST = 40, BEFORE = 0.3;
 let ort, vad, encoder, decoder, words;
 
+// ONNX Runtime asks for memory that may grow to 4 GB. An iPad keeps room for all of it at once, and says "Out of memory". It takes about 260 MB
+// for a long question, so it gets as much room as there is, from 1 GB down.
+WebAssembly.Memory = new Proxy(WebAssembly.Memory, {
+  construct(Memory, [wanted]) {
+    if (!wanted.shared) return new Memory(wanted);
+    for (const pages of [16384, 12288, 8192, 6144]) {
+      try { return new Memory({ ...wanted, maximum: Math.min(wanted.maximum, pages) }); } catch (e) { if (pages === 6144) throw e; }
+    }
+  },
+});
+
 const tensor = (type, data, dims) => new ort.Tensor(type, data, dims);
 
 async function start() {
@@ -80,11 +91,12 @@ function read(tokens) {
 // Who speaks when. All in steps of 32 ms.
 
 const steps = (seconds) => Math.round(seconds * RATE / STEP);
-let on = false, waiting = [], rest, context, state, kept, speaks, quiet, spoken, draft;
+let on = false, waiting = [], rest, context, state, kept, speaks, quiet, spoken, draft, finished = false;
 
 function forget() {
   state = tensor('float32', new Float32Array(256), [2, 1, 128]);
   [rest, context, kept, speaks, quiet, spoken, draft] = [new Float32Array(0), new Float32Array(64), [], false, 0, 0, null];
+  finished = false;
 }
 
 async function listen() {
@@ -125,22 +137,24 @@ let wake;
 async function work() {
   for (;;) {
     await listen();
-    if (on && speaks && (quiet >= steps(PAUSE) || kept.length >= steps(MOST)) && draft?.at !== spoken) {
-      const at = spoken, full = kept.length >= steps(MOST), sound = new Float32Array(kept.length * STEP);
+    const full = finished || kept.length >= steps(MOST);
+    if (on && speaks && (quiet >= steps(PAUSE) || full) && draft?.at !== spoken) {
+      const at = spoken, sound = new Float32Array(kept.length * STEP);
       kept.forEach((k, i) => sound.set(k, i * STEP));
-      const text = spoken < steps(LEAST) ? '' : await write(sound, async () => {
+      const text = spoken < steps(LEAST) && !finished ? '' : await write(sound, async () => {
         await breathe();
         if (!full) await listen();
         return on && spoken === at;
       });
       if (on && text !== null && spoken === at) draft = { at, text };
-    } else if (on && speaks && draft?.at === spoken && (quiet >= steps(QUIET) || kept.length >= steps(MOST))) {
+    } else if (on && speaks && draft?.at === spoken && (quiet >= steps(QUIET) || full)) {
       const { text } = draft;
       forget();
       postMessage({ speaks: false });
       if (text) postMessage({ text });
     } else if (!waiting.length || !on) {
       waiting = [];
+      finished = false;
       await new Promise((done) => wake = done);
     }
   }
@@ -152,7 +166,12 @@ onmessage = ({ data }) => {
     waiting = [];
     if (state) forget();
   }
-  if (data.sound && on) waiting.push(data.sound);
+  if (data.sound && on && !finished) waiting.push(data.sound);
+  // The user does not wait for the pause: what was said so far becomes text at once, however short it is.
+  if (data.done && on && !finished) {
+    finished = true;
+    if (spoken < steps(LEAST)) draft = null;
+  }
   wake?.();
 };
 

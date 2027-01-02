@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import 'core/drive_pdf.dart';
+import 'core/problem_log.dart';
 import 'core/remote.dart';
 import 'core/store.dart';
 import 'sync_schedule.dart';
@@ -179,6 +180,7 @@ class PdfSchedule extends ChangeNotifier {
     }
     _ahead.remove(id);
     _writing = id;
+    problems.doing(Doing.sends);
     notifyListeners();
     try {
       final more = await _pdfs!.write(id);
@@ -187,6 +189,7 @@ class PdfSchedule extends ChangeNotifier {
     } on RemoteUnavailable catch (_) {
       _later(id);
     } catch (e, s) {
+      problems.error(e, s);
       debugPrint('The PDF in Drive was not written: $e\n$s');
       _later(id);
     } finally {

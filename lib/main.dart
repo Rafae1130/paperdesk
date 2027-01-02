@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
@@ -6,9 +7,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:pdfrx/pdfrx.dart';
 
 import 'app_services.dart';
+import 'core/problem_log.dart';
 import 'platform/already_open.dart';
 import 'platform/keyboard.dart';
 import 'platform/new_version.dart';
+import 'platform/watch.dart';
 import 'platform/wheel.dart';
 import 'platform/platform.dart' show showGround;
 import 'ui/glass/later_theme.dart';
@@ -19,6 +22,12 @@ import 'ui/web_pages.dart' show watchHover;
 
 Future<void> main(List<String> args) async {
   AppBinding();
+  final shows = FlutterError.onError;
+  FlutterError.onError = (d) {
+    shows?.call(d);
+    if (!d.silent) problems.error(d.exception, d.stack);
+  };
+  watchErrors(problems.errorText);
   watchHover();
   await pdfrxFlutterInitialize();
   final options = Options(args);
@@ -41,6 +50,7 @@ Future<void> main(List<String> args) async {
       ),
     );
   }
+  problems.begin(saved: app.store.kv('problems'), save: (s) => app.store.setKv('problems', s));
   runApp(PaperdeskApp(app: app, openAtStart: options.files));
 }
 
@@ -59,8 +69,18 @@ class _PaperdeskAppState extends State<PaperdeskApp> {
       widget.app.sync.now();
       askForNewVersion();
     },
-    onShow: widget.app.live.woken,
+    onDetach: () => problems.shown(false),
+    // The window is being closed on Linux, which tells nothing else before the end. For Windows see flutter_window.cpp.
+    onExitRequested: () async {
+      problems.shown(false);
+      return AppExitResponse.exit;
+    },
+    onShow: () {
+      problems.shown(true);
+      widget.app.live.woken();
+    },
     onHide: () {
+      problems.shown(false);
       widget.app.sync.now(); // a tablet soon stops an app that is not in front
       widget.app.pdfs.hidden();
     },
@@ -69,6 +89,7 @@ class _PaperdeskAppState extends State<PaperdeskApp> {
   /// For this device only: a tablet may be used in bed, and the PC in the sun.
   late final ValueNotifier<String> _theme = ValueNotifier(AppTheme.of(widget.app.store.kv('theme')).id)
     ..addListener(() {
+      problems.watch(Doing.themes, const Duration(milliseconds: 800));
       widget.app.store.setKv('theme', _theme.value);
       _showGround();
     });

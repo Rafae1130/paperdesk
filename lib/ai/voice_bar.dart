@@ -3,13 +3,13 @@ import 'package:material_ui/material_ui.dart';
 import '../ui/glass/glass_look.dart';
 import '../ui/message.dart';
 import '../ui/orb.dart';
-import 'chat_panel.dart' show ChatDesk;
+import 'chat_panel.dart' show ChatDesk, SendButton;
 import 'voice_chat.dart';
 
 OrbMood _mood(VoiceStep? step) => switch (step) {
-  null || VoiceStep.begins => OrbMood.waits,
+  null || VoiceStep.begins || VoiceStep.needsTap => OrbMood.waits,
   VoiceStep.listens || VoiceStep.hears => OrbMood.listens,
-  VoiceStep.thinks => OrbMood.thinks,
+  VoiceStep.sends || VoiceStep.thinks => OrbMood.thinks,
   VoiceStep.speaks => OrbMood.speaks,
 };
 
@@ -24,6 +24,7 @@ class VoiceBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final step = voice.step, theme = Theme.of(context), look = GlassLook.of(context).chatLook;
+    final retry = step == VoiceStep.needsTap;
     final busy = step == VoiceStep.thinks || step == VoiceStep.speaks;
     final says = switch (step) {
       null || VoiceStep.begins => switch (voice.part) {
@@ -31,6 +32,8 @@ class VoiceBar extends StatelessWidget {
         final p => 'Getting ready, only this first time: ${(p * 100).floor()} %',
       },
       VoiceStep.listens || VoiceStep.hears => 'Listening …',
+      VoiceStep.needsTap => 'Tap the circle to go on',
+      VoiceStep.sends => 'Thinking …',
       VoiceStep.thinks => 'Thinking …  Tap the circle to stop.',
       VoiceStep.speaks => 'Tap the circle to interrupt.',
     };
@@ -53,11 +56,15 @@ class VoiceBar extends StatelessWidget {
             children: [
               button(Icons.close_fullscreen, 'Make the chat small', onSmall),
               Semantics(
-                button: busy,
-                label: busy ? 'Interrupt' : null,
+                button: busy || retry,
+                label: retry
+                    ? 'Go on'
+                    : busy
+                    ? 'Interrupt'
+                    : null,
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
-                  onTap: voice.interrupt,
+                  onTap: retry ? voice.goOn : voice.interrupt,
                   child: SizedBox.square(
                     dimension: 116,
                     child: Orb(mood: _mood(step), level: voice.level),
@@ -67,11 +74,31 @@ class VoiceBar extends StatelessWidget {
               button(Icons.close, 'End the talk', voice.end),
             ],
           ),
-          const SizedBox(height: 8),
-          Text(
-            says,
-            style: theme.textTheme.bodyMedium?.copyWith(color: look.soft),
-            textAlign: TextAlign.center,
+          const SizedBox(height: 2),
+          Row(
+            children: [
+              const SizedBox(width: 46),
+              Expanded(
+                child: Text(
+                  says,
+                  style: theme.textTheme.bodyMedium?.copyWith(color: look.soft),
+                  textAlign: TextAlign.center,
+                ),
+              ),
+              SizedBox(
+                width: 46,
+                height: 40,
+                child: Center(
+                  child: step == VoiceStep.listens || step == VoiceStep.hears
+                      ? SendButton(
+                          'Send what I said',
+                          Icons.arrow_upward_rounded,
+                          step == VoiceStep.hears ? voice.send : null,
+                        )
+                      : null,
+                ),
+              ),
+            ],
           ),
         ],
       ),

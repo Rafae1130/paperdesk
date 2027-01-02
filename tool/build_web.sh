@@ -3,7 +3,10 @@
 export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")/.." && . tool/env.sh || exit 1
 # Everything comes from the app's own address, so that it also starts offline.
-$flutter build web --release --no-web-resources-cdn --base-href "${1:-/}" < /dev/null || exit 1
+# The list of problems names places in main.dart.js. The map that tells which lines of the source those are stays here.
+BUILD="$(date '+%Y-%m-%d %H:%M') $(git rev-parse --short HEAD 2>/dev/null)"
+$flutter build web --release --source-maps --dart-define="BUILD=$BUILD" --no-web-resources-cdn --base-href "${1:-/}" < /dev/null || exit 1
+mkdir -p build/maps && mv build/web/main.dart.js.map "build/maps/${BUILD##* }.map" && rm -f build/web/*.js.map
 rm -f build/web/flutter_service_worker.js build/web/.last_build_id
 bash tool/get_speech.sh build/web/speech/model || exit 1
 $python - <<'P'

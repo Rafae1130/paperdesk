@@ -71,11 +71,13 @@ class _Voice implements Voice {
   VoiceNews? news;
   bool hears = false;
   final read = <String>[];
-  int hushed = 0;
+  int hushed = 0, finished = 0;
   @override
   void open(VoiceNews news) => this.news = news;
   @override
   void listen(bool on) => hears = on;
+  @override
+  void finish() => finished++;
   @override
   void say(String text) => read.add(text);
   @override
@@ -146,6 +148,33 @@ void main() {
       expect((turn.question!.text, turn.question!.spoken), ('What is new here?', true));
     });
 
+    test('what was said can be sent without waiting for a pause', () async {
+      device.news!.ready();
+      voice().send(); // nothing was said yet
+      expect((voice().step, device.finished), (VoiceStep.listens, 0));
+      device.news!.speaks(true);
+      voice()
+        ..send()
+        ..send();
+      expect((voice().step, device.finished, device.hears), (VoiceStep.sends, 1, true));
+      device.news!
+        ..speaks(false)
+        ..said('What is new here?');
+      expect((voice().step, device.hears), (VoiceStep.thinks, false));
+      await soon();
+      expect(ai.talks.single.question.text, contains('What is new here?'));
+    });
+
+    test('when nothing could be understood of what was sent, it listens on', () async {
+      device.news!
+        ..ready()
+        ..speaks(true);
+      voice().send();
+      device.news!.speaks(false);
+      await soon();
+      expect((voice().step, device.hears, ai.talks.length), (VoiceStep.listens, true, 0));
+    });
+
     test('a tap ends the answer, and what still comes of it is not read', () async {
       device.news!
         ..ready()
@@ -160,6 +189,21 @@ void main() {
       device.news!.said('And then?');
       await soon();
       expect((ai.talks.length, voice().step), (2, VoiceStep.thinks));
+    });
+
+    test('while waiting for a tap it ignores speech, and a late tap cannot restart a closed talk', () async {
+      final news = device.news!;
+      news
+        ..ready()
+        ..needsTap()
+        ..said('Still there?')
+        ..ready();
+      expect((voice().step, device.hears), (VoiceStep.needsTap, false));
+      voice()
+        ..end()
+        ..goOn();
+      await soon();
+      expect((voice().step, device.news, ai.talks.length), (null, null, 0));
     });
 
     test('when no answer comes, it ends and says why', () async {
@@ -237,6 +281,30 @@ void main() {
     await t.pump(step);
     expect(find.text('Listening …'), findsOneWidget);
     expect(find.byType(TextField), findsNothing);
+    final send = find.byTooltip('Send what I said');
+    await t.tap(send);
+    expect(device.finished, 0, reason: 'nothing was said yet');
+    device.news!.speaks(true);
+    await t.pump(step);
+    await t.tap(send);
+    await t.pump(step);
+    expect((device.finished, send.evaluate().length, find.text('Thinking …').evaluate().length), (1, 0, 1));
+    device.news!.speaks(false);
+    await t.pump(step);
+    expect(send, findsOneWidget);
+
+    device.news!
+      ..speaks(true)
+      ..needsTap();
+    await t.pump(step);
+    expect((voice().step, device.news, device.hears), (VoiceStep.needsTap, null, false));
+    expect(find.text('Tap the circle to go on'), findsOneWidget);
+    await t.tap(find.byType(Orb));
+    await t.pump(step);
+    expect(voice().step, VoiceStep.begins);
+    device.news!.ready();
+    await t.pump(step);
+    expect((voice().step, device.hears), (VoiceStep.listens, true));
 
     await t.tap(find.byTooltip('Make the chat small').first);
     await t.pump(step);

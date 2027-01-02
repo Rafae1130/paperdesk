@@ -7,6 +7,7 @@ import 'package:flutter/widgets.dart' show WidgetsBinding;
 import 'package:pdfrx/pdfrx.dart';
 import 'package:web/web.dart' as web;
 
+import '../../core/problem_log.dart';
 import '../../core/timings.dart';
 import '../page_map.dart';
 import '../reader_controller.dart';
@@ -396,6 +397,7 @@ class PageStack {
     if (passed > 0) _speed = passed < 200 ? (top - _lastTop) / passed : 0;
     _lastTop = top;
     _lastAt = now;
+    problems.doing(Doing.scrolls);
     onScrolled?.call(now);
     look();
     _rest?.cancel();

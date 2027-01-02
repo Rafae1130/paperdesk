@@ -31,6 +31,8 @@ class _News implements VoiceNews {
   @override
   void silent() => _tell('silent');
   @override
+  void needsTap() => _tell('needs tap');
+  @override
   void failed(String why) => _tell('failed $why');
   void _tell(String what) {
     all.add(what);
@@ -64,6 +66,22 @@ Float32List _wav(String name) {
 }
 
 void main() {
+  test('why it does not hear: the connection, or what the device says', () {
+    for (final no in [
+      null,
+      'Load failed',
+      'TypeError: Failed to fetch',
+      'SocketException: Failed host lookup',
+      'HttpException: vad.onnx: 503',
+    ]) {
+      expect(noEars(no), contains('needs the internet'));
+    }
+    expect(
+      noEars('no available backend found. ERR: [wasm] RangeError: Out of memory'),
+      endsWith('RangeError: Out of memory'),
+    );
+  });
+
   test('sentences are read one after the other, and it tells when it is silent', () async {
     final read = <String>[], goes = <Completer<void>>[];
     var silent = 0, stopped = 0;
@@ -156,6 +174,32 @@ void main() {
     final one = news.next('said');
     await play(['one.wav']);
     expect((await one).toLowerCase(), contains('main contribution of this paper'));
+
+    // Sent by the user: no pause after it, and what is said from then on does not belong to it.
+    news.all.clear();
+    final sent = news.next('said'), all = _wav('two.wav');
+    for (var i = 0; i + Mic.piece <= all.length; i += Mic.piece) {
+      mic.heard(Float32List.fromList(all.sublist(i, i + Mic.piece)));
+    }
+    voice.finish();
+    final more = _wav('one.wav');
+    for (var i = 0; i + Mic.piece <= more.length; i += Mic.piece) {
+      mic.heard(Float32List.fromList(more.sublist(i, i + Mic.piece)));
+    }
+    expect(
+      (await sent).toLowerCase(),
+      allOf(contains('explain figure 2 in simple words'), isNot(contains('contribution'))),
+    );
+
+    // And without anything said before, it goes on listening.
+    news.all.clear();
+    voice
+      ..listen(false)
+      ..listen(true)
+      ..finish();
+    final again = news.next('said');
+    await play(['two.wav']);
+    expect((await again).toLowerCase(), contains('explain figure 2 in simple words'));
     voice.close();
     expect(mic.closed, true);
   }, timeout: const Timeout(Duration(seconds: 90)));

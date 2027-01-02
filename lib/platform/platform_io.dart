@@ -11,6 +11,7 @@ import 'package:sqlite3/common.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'already_open.dart';
+import 'watch_io.dart' show markAt;
 
 /// What the user's other devices call this one.
 String deviceName() {
@@ -43,6 +44,7 @@ Future<({CommonDatabase db, String root})> openLibrary(String? dataDir) async {
       await Future<void>.delayed(const Duration(milliseconds: 100)); // perhaps it is just closing
     }
   }
+  markAt(path.join(root, 'in_use.json'));
   return (db: sqlite3.open(path.join(root, 'library.db')), root: root);
 }
 

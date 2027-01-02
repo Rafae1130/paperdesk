@@ -65,7 +65,7 @@ class DeviceVoice implements Voice {
           ears.close();
           if (_ears == ears) _ears = null;
           _hears = false;
-          _fail('What turns speech into text could not be loaded. The first time it needs the internet.');
+          _fail(noEars('$value'));
         case (kind: 'ready', value: _):
           _hears = true;
           news?.ready();
@@ -90,6 +90,9 @@ class DeviceVoice implements Voice {
     _on = on;
     _ears?.listen(on);
   }
+
+  @override
+  void finish() => _ears?.finish();
 
   @override
   void say(String text) => _mouth.say(text);

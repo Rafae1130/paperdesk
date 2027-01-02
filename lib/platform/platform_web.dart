@@ -85,7 +85,7 @@ final keyboardSteps = <String>[];
 /// When the keyboard comes, Safari on an iPad pushes the page up until the field that has the cursor can be seen, and Flutter moves the field
 /// up as well: what was typed was out of sight. Flutter writes with a field of the browser that nobody sees, over its own. That one stands
 /// near the top here as long as a keyboard is or may be on the screen, so Safari has nothing to push. Not the browser's own fields:
-/// askForWords stands at the top itself, and PasteField does not move, so that the push is right for it.
+/// askForWords stands at the top, AskField moves with the chat, and PasteField lets Safari move the page.
 void _followPush() {
   final view = web.window.visualViewport, page = web.document.documentElement!;
   if (view == null || defaultTargetPlatform != TargetPlatform.iOS) return;

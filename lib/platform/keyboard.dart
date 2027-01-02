@@ -3,10 +3,23 @@ import 'dart:ui' show ViewFocusEvent, ViewFocusState;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
+/// Around a field that is not Flutter's but the browser's own.
+class OwnField extends StatelessWidget {
+  const OwnField({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => child;
+}
+
 /// Takes the cursor from the text field that has it, so that nothing gives it back later. False if none has it.
 bool leaveField() {
   final at = FocusManager.instance.primaryFocus;
-  if (at?.context?.findAncestorStateOfType<EditableTextState>() == null) return false;
+  final on = at?.context;
+  if (on == null) return false;
+  if (on.findAncestorStateOfType<EditableTextState>() == null && on.findAncestorWidgetOfExactType<OwnField>() == null) {
+    return false;
+  }
   at!.unfocus();
   FocusManager.instance.applyFocusChangesIfNeeded(); // before Flutter remembers the field
   return true;

@@ -4,6 +4,7 @@ import 'dart:ui' show Offset;
 import 'package:flutter/foundation.dart';
 
 import '../core/folders.dart';
+import '../core/problem_log.dart';
 import '../core/store.dart';
 import 'ai.dart';
 import 'chat.dart';
@@ -172,6 +173,7 @@ class AiChats extends ChangeNotifier {
     bool spoken = false,
   }) {
     _check(paper);
+    problems.doing(Doing.asks);
     final q = book.ask(
       paper.doc,
       chat,
@@ -222,6 +224,7 @@ class AiChats extends ChangeNotifier {
           .answer(talk)
           .listen(
             (w) {
+              problems.doing(Doing.answers);
               c.answer = c.answer.now(AnswerState.coming, c.answer.text + w);
               final now = DateTime.now();
               if (now.difference(saved) > const Duration(milliseconds: 1500)) {
@@ -238,7 +241,8 @@ class AiChats extends ChangeNotifier {
       await done.future;
       if (c.answer.text.isEmpty) throw const AiProblem(Trouble.broken, 'The answer came back empty. Try again.');
       _finish(c, AnswerState.done);
-    } catch (e) {
+    } catch (e, s) {
+      if (e is! AiProblem) problems.error(e, s);
       _finish(
         c,
         AnswerState.broken,

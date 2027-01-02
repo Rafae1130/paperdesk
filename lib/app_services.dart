@@ -14,6 +14,7 @@ import 'ai/gpt_access.dart';
 import 'ai/voice/voice.dart';
 import 'core/drive_pdf.dart';
 import 'core/pdf_shelf.dart';
+import 'core/problem_log.dart';
 import 'core/remote.dart';
 import 'core/store.dart';
 import 'core/sync_engine.dart';
@@ -242,6 +243,7 @@ class AppServices {
   }
 
   void dispose() {
+    problems.end();
     chats.dispose();
     live.dispose();
     pdfs.close();

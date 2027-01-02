@@ -8,7 +8,8 @@ Paperdesk is an app for reading, marking up and organising PDFs such as research
 - **Live:** two devices that have the same paper open on the same network connect by themselves, and a stroke shows on the other one in about a tenth of a second or less. The button with the two screens lists the devices that were found.
 - **Offline:** everything works without a connection and is synced later.
 - **Chat:** ask GPT or Claude about a passage, a paper or a whole folder, using a subscription you already have.
-- **Talking:** ask the chat by voice and hear the answer. Closed meanwhile, the chat becomes a small moving circle; press it to open the chat again.
+- **Talking:** ask the chat by voice and hear the answer. An arrow sends what you said at once. Closed meanwhile, the chat becomes a small moving circle; press it to open the chat again.
+- **Problems:** crashes, errors and lags are listed on the device (cloud sign, "Problems on this device"), to look at, copy or empty. The list is sent nowhere and holds no names of papers or people and nothing that you write, ask or say.
 - **Paper search:** look for papers by topic and download the free ones straight into a folder.
 - **Themes:** eight of them. The pages, and ink that would be hard to see, change with the theme.
 

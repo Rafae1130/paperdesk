@@ -1,8 +1,24 @@
 #include "flutter_window.h"
 
 #include <optional>
+#include <string>
 
 #include "flutter/generated_plugin_registrant.h"
+
+namespace {
+
+// The app keeps a file as long as it is in use, and takes one that is still
+// there at the next start for a crash (lib/platform/watch_io.dart). Flutter
+// does not tell it that the window is closed, so the file is removed here.
+void EndedWell() {
+  const wchar_t* const name = L"PAPERDESK_IN_USE";
+  std::wstring file(::GetEnvironmentVariableW(name, nullptr, 0), L'\0');
+  if (file.empty()) return;
+  ::GetEnvironmentVariableW(name, file.data(), static_cast<DWORD>(file.size()));
+  ::DeleteFileW(file.c_str());
+}
+
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -42,6 +58,7 @@ bool FlutterWindow::OnCreate() {
 void FlutterWindow::OnDestroy() {
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
+    EndedWell();
   }
 
   Win32Window::OnDestroy();
@@ -64,6 +81,10 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   switch (message) {
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
+      break;
+    case WM_ENDSESSION:
+      // Windows is shutting down, and ends the program when this returns.
+      if (wparam) EndedWell();
       break;
   }
 

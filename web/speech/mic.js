@@ -9,6 +9,14 @@ class Mic extends AudioWorkletProcessor {
     this.at = REACH; // of the next value, in what is kept
     this.out = new Float32Array(1600);
     this.n = 0;
+    this.turn = 0;
+    this.port.onmessage = ({ data }) => {
+      // Leave no part of the answer in the next question.
+      this.turn = data;
+      this.kept = new Float32Array(0);
+      this.at = REACH;
+      this.n = 0;
+    };
     // What is higher than the new rate can carry would come back as another tone: a low-pass, as a windowed sinc.
     const cut = Math.min(1, OUT / sampleRate) * 0.92;
     this.weight = (d) => Math.abs(d) >= REACH ? 0
@@ -17,7 +25,7 @@ class Mic extends AudioWorkletProcessor {
 
   process([input]) {
     const sound = input[0];
-    if (!sound) return true;
+    if (!this.turn || !sound) return true;
     const all = new Float32Array(this.kept.length + sound.length);
     all.set(this.kept);
     all.set(sound, this.kept.length);
@@ -27,7 +35,7 @@ class Mic extends AudioWorkletProcessor {
       this.out[this.n++] = sum;
       if (this.n === this.out.length) {
         const loud = Math.sqrt(this.out.reduce((s, v) => s + v * v, 0) / this.n);
-        this.port.postMessage({ sound: this.out, loud }, [this.out.buffer]);
+        this.port.postMessage({ sound: this.out, loud, turn: this.turn }, [this.out.buffer]);
         this.out = new Float32Array(1600);
         this.n = 0;
       }

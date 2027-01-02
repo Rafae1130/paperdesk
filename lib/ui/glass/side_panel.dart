@@ -3,10 +3,12 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/problem_log.dart';
 import '../list_glide.dart' show QuickTouch;
 import 'glass.dart';
 import 'app_glide.dart';
 import 'glide.dart';
+import 'writing_room.dart';
 import 'no_element.dart' if (dart.library.js_interop) 'web/page_glide.dart' show panelGlide;
 
 /// [page] with a panel at the right, which can be dragged, thrown away, and caught while it still moves.
@@ -17,6 +19,7 @@ class SidePanel extends StatefulWidget {
     required this.onOpen,
     required this.panel,
     required this.page,
+    this.chat = false,
     this.surface,
     this.width = 366,
     this.floats = true,
@@ -36,6 +39,9 @@ class SidePanel extends StatefulWidget {
   /// What is on the panel, without a ground of its own.
   final Widget panel;
   final Widget page;
+
+  /// A chat is on it, and not the list of marks.
+  final bool chat;
 
   /// The panel's colours; otherwise [GlassLook.side].
   final GlassSurface? surface;
@@ -89,6 +95,7 @@ class _SidePanelState extends State<SidePanel> with TickerProviderStateMixin {
   late Widget _last = widget.panel;
   late GlassSurface? _lastSurface = widget.surface;
   late double _lastOpacity = widget.opacity;
+  late bool _lastChat = widget.chat;
   late double _width = widget.width;
   static const _margin = EdgeInsets.fromLTRB(14, 6, 12, 14);
   double _from = 0, _way = 0;
@@ -148,6 +155,7 @@ class _SidePanelState extends State<SidePanel> with TickerProviderStateMixin {
       : c.animateTo(to, duration: const Duration(milliseconds: 260), curve: Curves.easeOutCubic);
 
   void _grab(_Hold what) {
+    if (_lastChat) problems.watch(Doing.movesChat, const Duration(seconds: 2));
     _glide.place(1);
     final at = _held.value ?? _rest;
     _laid ??= at;
@@ -239,6 +247,7 @@ class _SidePanelState extends State<SidePanel> with TickerProviderStateMixin {
       _last = widget.panel;
       _lastSurface = widget.surface;
       _lastOpacity = widget.opacity;
+      _lastChat = widget.chat;
       if (_laid == null || widget.onSpot == null) {
         _width = widget.width;
         _high = widget.high;
@@ -288,6 +297,12 @@ class _SidePanelState extends State<SidePanel> with TickerProviderStateMixin {
 
   void _go(bool open, {double? speed, bool atOnce = false, Rect? into}) {
     _open = open;
+    problems.watch(switch ((_lastChat, open)) {
+      (true, true) => Doing.opensChat,
+      (true, false) => Doing.closesChat,
+      (false, true) => Doing.opensList,
+      (false, false) => Doing.closesList,
+    }, const Duration(seconds: 1));
     if (atOnce || GlassScope.lessOf(context)) {
       _glide.place(open ? 1 : 0);
       WidgetsBinding.instance.addPostFrameCallback((_) => _rested());
@@ -364,15 +379,18 @@ class _SidePanelState extends State<SidePanel> with TickerProviderStateMixin {
   }
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, room) {
-      _area = room.biggest;
-      return _build(context);
+  Widget build(BuildContext context) => WritingLayout(
+    leaves: _there && !_open,
+    child: _last,
+    builder: (context, size, fit, panel) {
+      _area = size;
+      return _build(context, _laid == null ? fit(_rest) : _place, panel);
     },
   );
 
-  Widget _build(BuildContext context) {
-    final surface = _lastSurface ?? GlassLook.of(context).side, sizes = _moves && widget.onSize != null;
+  Widget _build(BuildContext context, Rect place, WritingRoom panel) {
+    final surface = _lastSurface ?? GlassLook.of(context).side,
+        sizes = _moves && widget.onSize != null && !panel.writing;
     return Stack(
       children: [
         if (_glide case AppGlide(:final step) when !widget.floats)
@@ -391,10 +409,10 @@ class _SidePanelState extends State<SidePanel> with TickerProviderStateMixin {
           Positioned.fill(child: RepaintBoundary(child: widget.page)),
         if (_there)
           Positioned.fromRect(
-            rect: _place,
+            rect: place,
             child: _glide.build(
               context,
-              place: _place,
+              place: place,
               held: _held,
               away: _away,
               margin: _margin,
@@ -403,7 +421,7 @@ class _SidePanelState extends State<SidePanel> with TickerProviderStateMixin {
               child: Stack(
                 children: [
                   Positioned.fill(
-                    child: Padding(padding: _margin, child: _touches(_content(surface))),
+                    child: Padding(padding: _margin, child: _touches(_content(surface, panel), panel.writing)),
                   ),
                   if (sizes)
                     // At the edge of the screen only the one at the left has somewhere to go.
@@ -437,7 +455,7 @@ class _SidePanelState extends State<SidePanel> with TickerProviderStateMixin {
     );
   }
 
-  Widget _touches(Widget child) => RawGestureDetector(
+  Widget _touches(Widget child, bool writing) => RawGestureDetector(
     behavior: HitTestBehavior.opaque,
     gestures: {
       _Sideways: GestureRecognizerFactoryWithHandlers<_Sideways>(
@@ -455,7 +473,7 @@ class _SidePanelState extends State<SidePanel> with TickerProviderStateMixin {
         (g) => g
           // Half of the usual way: nothing else can be meant there but a tap.
           ..gestureSettings = const DeviceGestureSettings(touchSlop: 9)
-          ..onStart = ((_) => _grab(_Hold.all))
+          ..onStart = writing ? null : ((_) => _grab(_Hold.all))
           ..onUpdate = _carry
           ..onEnd = _put
           ..onCancel = _put,
@@ -464,14 +482,14 @@ class _SidePanelState extends State<SidePanel> with TickerProviderStateMixin {
     child: child,
   );
 
-  Widget _content(GlassSurface surface) => Glass(
+  Widget _content(GlassSurface surface, Widget panel) => Glass(
     surface: surface,
     behind: Behind.drawn,
     child: !_moves
-        ? _last
+        ? panel
         : Stack(
             children: [
-              Positioned.fill(child: _last),
+              Positioned.fill(child: panel),
               // Shows that it can be taken there.
               Positioned(
                 top: 5,

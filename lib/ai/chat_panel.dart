@@ -11,6 +11,7 @@ import '../core/store.dart';
 import '../ui/glass/glass_look.dart';
 import '../ui/glass/list_bar.dart';
 import '../ui/glass/springy.dart';
+import '../ui/glass/writing_room.dart';
 import '../ui/field_rim.dart';
 import '../ui/list_glide.dart';
 import '../ui/mark_text.dart' show editText;
@@ -18,6 +19,7 @@ import '../ui/message.dart';
 import '../ui/seen_column.dart';
 import 'ai.dart';
 import 'answer_view.dart';
+import 'ask_field.dart';
 import 'chat.dart';
 import 'chats.dart';
 import 'folder_paper.dart';
@@ -414,6 +416,22 @@ class _ChatPanelState extends State<ChatPanel> {
 
   @override
   Widget build(BuildContext context) {
+    if (WritingRoom.of(context) != null) return _panel(context);
+    // On a page of its own, without a side panel.
+    return WritingLayout(
+      builder: (_, size, fit, child) {
+        final at = fit(Offset.zero & size);
+        return Padding(
+          padding: EdgeInsets.only(top: at.top, bottom: math.max(0, size.height - at.bottom)),
+          child: child,
+        );
+      },
+      child: Builder(builder: _panel),
+    );
+  }
+
+  Widget _panel(BuildContext context) {
+    final writing = WritingRoom.of(context)!.writing;
     // Built anew for another height only where that changes anything, and not with every step while the window is being resized.
     (double, Widget)? last;
     return DefaultTextEditingShortcuts(
@@ -422,6 +440,11 @@ class _ChatPanelState extends State<ChatPanel> {
         type: MaterialType.transparency, // on the look's own ground
         child: LayoutBuilder(
           builder: (context, space) {
+            if (writing && space.maxHeight < 440) {
+              final head = space.maxHeight >= 120;
+              final room = space.maxHeight - (head ? 58 : 1);
+              return QuickTouch(child: _whole(room, 0, compact: true, head: head));
+            }
             // The head, what is said about a folder, and always some lines of the talk.
             final about = _folder == null ? 0.0 : math.min(_why ? 240.0 : 62.0, space.maxHeight * 0.35);
             final room = (space.maxHeight - 58 - about - 64).clamp(0.0, 560.0);
@@ -436,15 +459,14 @@ class _ChatPanelState extends State<ChatPanel> {
   }
 
   /// [room]: how high the question and its buttons can be; [about]: what is said about a folder.
-  Widget _whole(double room, double about) => ListenableBuilder(
+  Widget _whole(double room, double about, {bool compact = false, bool head = true}) => ListenableBuilder(
     listenable: _news,
     builder: (context, _) {
       final f = _folder, closed = f != null ? f.closed : _chats.privacy.why(_desk.doc), ai = _desk.ai;
       final signIn = ai is Gpt && closed == null && widget.paper != null && (_desk.signingIn && !ai.signedIn);
       return Column(
         children: [
-          _head(ai),
-          const Divider(height: 1),
+          if (head) ...[_head(ai), const Divider(height: 1)],
           if (f != null)
             ConstrainedBox(
               constraints: BoxConstraints(maxHeight: about),
@@ -462,7 +484,7 @@ class _ChatPanelState extends State<ChatPanel> {
             // In a low window the talk makes room for the question, and then the parts of the question scroll.
             ConstrainedBox(
               constraints: BoxConstraints(maxHeight: room),
-              child: SingleChildScrollView(child: _foot(ai, closed, room)),
+              child: SingleChildScrollView(child: _foot(ai, closed, room, compact)),
             ),
           ],
         ],
@@ -599,32 +621,36 @@ class _ChatPanelState extends State<ChatPanel> {
     Color? light,
     required Widget child,
   }) => Builder(
-    builder: (button) => Tooltip(
-      message: hint,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(10),
-        onTap: () async {
-          final screen = Navigator.of(context).overlay!.context.findRenderObject()! as RenderBox;
-          Rect place(BuildContext c) {
-            final box = c.findRenderObject()! as RenderBox;
-            return box.localToGlobal(Offset.zero, ancestor: screen) & box.size;
-          }
+    // For a screen reader a button of its own. It would otherwise reach over all the words around it, and over the field of the browser.
+    builder: (button) => Semantics(
+      container: true,
+      child: Tooltip(
+        message: hint,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: () async {
+            final screen = Navigator.of(context).overlay!.context.findRenderObject()! as RenderBox;
+            Rect place(BuildContext c) {
+              final box = c.findRenderObject()! as RenderBox;
+              return box.localToGlobal(Offset.zero, ancestor: screen) & box.size;
+            }
 
-          final chat = place(context).deflate(8), at = place(button);
-          final chosen = await showMenu(
-            context: context,
-            position: RelativeRect.fromLTRB(
-              chat.left,
-              at.top,
-              screen.size.width - chat.right,
-              screen.size.height - at.bottom,
-            ),
-            constraints: BoxConstraints(minWidth: 112, maxWidth: math.min(chat.width, 300)),
-            items: items(),
-          );
-          if (mounted) chosen?.call();
-        },
-        child: Springy(light: light, above: true, round: 10, child: child),
+            final chat = place(context).deflate(8), at = place(button);
+            final chosen = await showMenu(
+              context: context,
+              position: RelativeRect.fromLTRB(
+                chat.left,
+                at.top,
+                screen.size.width - chat.right,
+                screen.size.height - at.bottom,
+              ),
+              constraints: BoxConstraints(minWidth: 112, maxWidth: math.min(chat.width, 300)),
+              items: items(),
+            );
+            if (mounted) chosen?.call();
+          },
+          child: Springy(light: light, above: true, round: 10, child: child),
+        ),
       ),
     ),
   );
@@ -1130,7 +1156,7 @@ class _ChatPanelState extends State<ChatPanel> {
   }
 
   /// [room]: how high it can be.
-  Widget _foot(Ai ai, String? closed, double room) {
+  Widget _foot(Ai ai, String? closed, double room, bool compact) {
     final d = _desk, theme = Theme.of(context), paper = widget.paper, coming = _chats.coming[d.chat];
     final why = closed != null ? '$closed Nothing of it is sent.' : ai.missing;
     if (why != null) {
@@ -1139,7 +1165,7 @@ class _ChatPanelState extends State<ChatPanel> {
         child: Row(
           children: [
             Expanded(child: Text(why, style: theme.textTheme.bodySmall)),
-            if (coming != null) _SendButton('Stop the answer', Icons.stop_rounded, () => _chats.stop(d.chat)),
+            if (coming != null) SendButton('Stop the answer', Icons.stop_rounded, () => _chats.stop(d.chat)),
           ],
         ),
       );
@@ -1148,12 +1174,17 @@ class _ChatPanelState extends State<ChatPanel> {
     if (_chats.voice.on(d)) return VoiceBar(voice: _chats.voice, onSmall: widget.onClose);
     final untold = _folder?.untold(d.now?.turns ?? const []) ?? false;
     // What is left beside a question of one line and all the buttons.
-    final spare = room - 210, parts = d.parts.isEmpty ? 0.0 : (spare * 0.6).clamp(44.0, 130.0);
+    final spare = room - 210;
+    final parts = d.parts.isEmpty || compact && room < 170 ? 0.0 : (spare * 0.6).clamp(44.0, 130.0);
+    // One line takes 46, its rim 8 and the outer padding at least 8. Further lines scroll inside the field.
+    final most = compact ? 1 + ((room - parts - 62) ~/ 24).clamp(0, 5) : ((spare - parts) ~/ 22 + 1).clamp(2, 6);
+    final inset = compact ? ((room - parts - 54 - (most - 1) * 24) / 2).clamp(0.0, 10.0) : 10.0;
     return SafeArea(
       top: false,
       left: false,
+      bottom: !compact,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+        padding: EdgeInsets.symmetric(horizontal: 12, vertical: inset),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1196,19 +1227,12 @@ class _ChatPanelState extends State<ChatPanel> {
                               if (!d.field.value.composing.isValid || d.field.value.composing.isCollapsed) _send();
                             },
                           },
-                          child: TextField(
-                            cursorOpacityAnimates: cursorFades,
-                            controller: d.field,
-                            focusNode: d.focus,
-                            minLines: 1,
-                            maxLines: ((spare - parts) ~/ 22 + 1).clamp(2, 6),
-                            textCapitalization: TextCapitalization.sentences,
-                            decoration: InputDecoration(
-                              hintText: 'Ask about ${_subject(d.parts)}',
-                              border: InputBorder.none,
-                              isDense: true,
-                              contentPadding: const EdgeInsets.symmetric(vertical: 11),
-                            ),
+                          child: AskField(
+                            text: d.field,
+                            focus: d.focus,
+                            most: most,
+                            hint: 'Ask about ${_subject(d.parts)}',
+                            onSend: _send,
                           ),
                         ),
                       ),
@@ -1226,43 +1250,45 @@ class _ChatPanelState extends State<ChatPanel> {
                       ],
                       const SizedBox(width: 6),
                       if (coming != null)
-                        _SendButton('Stop the answer', Icons.stop_rounded, () => _pressed(() => _chats.stop(d.chat)))
+                        SendButton('Stop the answer', Icons.stop_rounded, () => _pressed(() => _chats.stop(d.chat)))
                       else
-                        _SendButton('Send the question', Icons.arrow_upward_rounded, () => _pressed(_send)),
+                        SendButton('Send the question', Icons.arrow_upward_rounded, () => _pressed(_send)),
                     ],
                   ),
                 ),
               ),
             ),
-            const SizedBox(height: 8),
-            _choices(ai),
-            const SizedBox(height: 8),
-            if (_folder == null)
-              PartChoices(
-                paper: paper,
-                whole: d.whole,
-                parts: d.parts,
-                sent: paper.sent.value,
-                onWhole: d.takePaper,
-                onAdd: (p) => d.add([p]),
-                onRemove: d.remove,
-                onWords: widget.onWords,
-                onFigure: widget.onFigure,
-                marksWords: widget.marksWords,
-                marksFigure: widget.marksFigure,
+            if (!compact) ...[
+              const SizedBox(height: 8),
+              _choices(ai),
+              const SizedBox(height: 8),
+              if (_folder == null)
+                PartChoices(
+                  paper: paper,
+                  whole: d.whole,
+                  parts: d.parts,
+                  sent: paper.sent.value,
+                  onWhole: d.takePaper,
+                  onAdd: (p) => d.add([p]),
+                  onRemove: d.remove,
+                  onWords: widget.onWords,
+                  onFigure: widget.onFigure,
+                  marksWords: widget.marksWords,
+                  marksFigure: widget.marksFigure,
+                ),
+              const SizedBox(height: 7),
+              // Beside the signs in the corners, which say that the window can be made larger.
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Text(
+                  _folder != null
+                      ? 'To ${ai.name} goes the text of the papers, without those left out.'
+                            '${untold ? ' Some earlier answers do not go along: a paper was closed or deleted since, or two devices asked at once.' : ''}'
+                      : 'Sent to ${ai.name}: ${_along(d.whole, d.parts, _earlier(d.now))}',
+                  style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                ),
               ),
-            const SizedBox(height: 7),
-            // Beside the signs in the corners, which say that the window can be made larger.
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Text(
-                _folder != null
-                    ? 'To ${ai.name} goes the text of the papers, without those left out.'
-                          '${untold ? ' Some earlier answers do not go along: a paper was closed or deleted since, or two devices asked at once.' : ''}'
-                    : 'Sent to ${ai.name}: ${_along(d.whole, d.parts, _earlier(d.now))}',
-                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-              ),
-            ),
+            ],
           ],
         ),
       ),
@@ -1270,12 +1296,12 @@ class _ChatPanelState extends State<ChatPanel> {
   }
 }
 
-/// At the end of the field.
-class _SendButton extends StatelessWidget {
-  const _SendButton(this.hint, this.icon, this.onTap);
+/// At the end of the field, and below the circle of a talk. Pale without [onTap].
+class SendButton extends StatelessWidget {
+  const SendButton(this.hint, this.icon, this.onTap, {super.key});
   final String hint;
   final IconData icon;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -1285,6 +1311,7 @@ class _SendButton extends StatelessWidget {
       message: hint,
       child: Semantics(
         button: true,
+        enabled: onTap != null,
         // On a surface of its own: on the panel's, the dark field would lie over it.
         child: Springy(
           child: Material(
@@ -1297,14 +1324,16 @@ class _SendButton extends StatelessWidget {
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
-                  colors: [look.accentTop, look.accent],
+                  colors: [
+                    for (final c in [look.accentTop, look.accent]) c.withValues(alpha: onTap == null ? 0.35 : 1),
+                  ],
                 ),
               ),
               child: InkWell(
                 onTap: onTap,
                 borderRadius: shape,
                 splashFactory: NoSplash.splashFactory,
-                child: Icon(icon, size: 22, color: look.onAccent),
+                child: Icon(icon, size: 22, color: look.onAccent.withValues(alpha: onTap == null ? 0.6 : 1)),
               ),
             ),
           ),
