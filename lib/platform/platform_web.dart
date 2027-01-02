@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:js_interop';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -35,6 +36,9 @@ String deviceName() {
   return '$browser on $on';
 }
 
+/// Done when everything that was written is in the browser's storage, which takes a moment longer than the writing.
+Future<void> Function() allStored = () async {};
+
 /// The library is a database file inside the browser's own storage; there are no folders, so the root is a mere prefix.
 Future<({CommonDatabase db, String root})> openLibrary(String? dataDir) async {
   // The browser frees the lock when this tab goes away.
@@ -51,7 +55,9 @@ Future<({CommonDatabase db, String root})> openLibrary(String? dataDir) async {
   // Asks the browser not to clear this app's storage when space runs low. It may refuse.
   await web.window.navigator.storage.persist().toDart;
   final sqlite = await WasmSqlite3.loadFromUrl(Uri.parse('sqlite3.wasm'));
-  sqlite.registerVirtualFileSystem(await IndexedDbFileSystem.open(dbName: 'paperdesk'), makeDefault: true);
+  final files = await IndexedDbFileSystem.open(dbName: 'paperdesk');
+  allStored = files.flush;
+  sqlite.registerVirtualFileSystem(files, makeDefault: true);
   return (db: sqlite.open('/library.db'), root: '');
 }
 
@@ -72,41 +78,85 @@ void _followWidth() {
   web.window.addEventListener('resize', changed.toJS);
 }
 
-/// When the keyboard comes, Safari on an iPad pushes the page up to where the text field was, and Flutter moves the field up as well: what
-/// was typed was out of sight. So the app goes down by as much as the page was pushed up, until the keyboard is gone. Not for the browser's
-/// own fields: askForWords looks after itself, and PasteField does not move, so that the push is right for it.
+/// What the keyboard of an iPad did last, for the reader's timing display: how high the page and what can be seen of it were, and how far
+/// Safari had pushed it up.
+final keyboardSteps = <String>[];
+
+/// When the keyboard comes, Safari on an iPad pushes the page up until the field that has the cursor can be seen, and Flutter moves the field
+/// up as well: what was typed was out of sight. Flutter writes with a field of the browser that nobody sees, over its own. That one stands
+/// near the top here as long as a keyboard is or may be on the screen, so Safari has nothing to push. Not the browser's own fields:
+/// askForWords stands at the top itself, and PasteField does not move, so that the push is right for it.
 void _followPush() {
   final view = web.window.visualViewport, page = web.document.documentElement!;
   if (view == null || defaultTargetPlatform != TargetPlatform.iOS) return;
-  var follows = false, down = 0.0;
-  void look() {
-    final field = web.document.activeElement, gone = view.height > page.clientHeight - 30; // the keyboard
+  // With a screen reader the field is in flt-semantics-host, and Flutter places it by its own reckoning.
+  web.document.head!.append(
+    web.HTMLStyleElement()
+      ..textContent = '''
+html:not(.no-keyboard) flt-text-editing-host .flt-text-editing { transform: translate(24px, 72px) !important; width: 240px !important;
+  height: 24px !important; opacity: 0 !important; pointer-events: none !important }''',
+  );
+  var tries = 0, down = 0.0, high = view.height, since = 0.0;
+
+  void look([String why = '']) {
+    final field = web.document.activeElement, keyboard = view.height < page.clientHeight - 30;
     final writes = field?.matches('input, textarea') ?? false;
-    // The second one is where Flutter has them for a screen reader.
     final ours = writes && field!.closest('flt-text-editing-host, flt-semantics-host') != null;
     final other = writes && !ours || web.document.querySelector('.paper-write-back:not(.gone)') != null;
-    follows = !other && (ours || follows && !gone);
-    final to = follows ? view.offsetTop : 0.0;
+    final pushed = math.max(view.offsetTop, web.window.scrollY);
+    if (why.isNotEmpty) {
+      if (keyboardSteps.length >= 9) keyboardSteps.removeAt(0);
+      final ago = web.window.performance.now() - since;
+      keyboardSteps.add(
+        '$why ${ago.round()}: ${view.height.round()} of ${page.clientHeight}, ${web.window.innerHeight}, pushed '
+        '${view.offsetTop.round()} ${web.window.scrollY.round()} ${view.pageTop.round()}${ours ? ', field' : ''}',
+      );
+    }
+    // Safari does not always tell of a new height, and Flutter would know nothing of the keyboard.
+    if (view.height != high) {
+      high = view.height;
+      if (why != 'resize') view.dispatchEvent(web.Event('resize'));
+    }
+    if (other || pushed == 0) {
+      if (pushed == 0) tries = 0;
+    } else if (++tries <= 6) {
+      web.window.scrollTo(0.toJS, 0);
+    }
+    // It would not go back: then the app goes along.
+    final to = !other && ours && tries > 6 ? view.offsetTop : 0.0;
     if (to != down) {
       down = to;
       // Not by a transform: with a screen reader Flutter reckons with this only.
       (web.document.querySelector('flutter-view') as web.HTMLElement?)?.style.top = '${to}px';
     }
-    if (!ours && !other && gone && (view.offsetTop > 0 || web.window.scrollY > 0)) web.window.scrollTo(0.toJS, 0);
+    if (keyboard || !ours) page.classList.remove('no-keyboard');
   }
 
-  final moved = ((web.Event _) => look()).toJS;
-  view
-    ..addEventListener('resize', moved)
-    ..addEventListener('scroll', moved);
-  // In case Safari does not tell when the page has come to rest.
-  final field = ((web.Event _) {
-    look();
-    Timer(const Duration(milliseconds: 600), look);
-  }).toJS;
+  for (final what in ['resize', 'scroll']) {
+    view.addEventListener(what, ((web.Event _) => look(what)).toJS);
+  }
+  web.window.addEventListener('scroll', ((web.Event _) => look('page')).toJS);
+  var turn = 0;
+  void field(web.Event e) {
+    final now = ++turn;
+    tries = 0;
+    if (e.type == 'focusin') since = web.window.performance.now();
+    look(e.type);
+    // Safari may also not tell when the page has come to rest.
+    for (final ms in const [150, 300, 500, 800, 1300]) {
+      Timer(Duration(milliseconds: ms), () {
+        if (now != turn) return;
+        look(ms == 800 ? 'after' : '');
+        // A keyboard of its own is connected: the field goes to where Flutter wants it, for Safari's menu with "Paste".
+        if (ms < 1300 || view.height < page.clientHeight - 30) return;
+        if (web.document.activeElement?.closest('flt-text-editing-host') != null) page.classList.add('no-keyboard');
+      });
+    }
+  }
+
   web.document
-    ..addEventListener('focusin', field)
-    ..addEventListener('focusout', field);
+    ..addEventListener('focusin', field.toJS)
+    ..addEventListener('focusout', field.toJS);
 }
 
 Future<web.Cache> _pdfs() => web.window.caches.open('pdfs').toDart;

@@ -11,5 +11,6 @@ void main() {
 
   for (var seed = 120; seed < 140; seed++) {
     test('random day $seed', () => randomDay(seed));
+    test('random day $seed, with changes by hand in Drive', () => randomDay(seed, byHand: true));
   }
 }

@@ -14,6 +14,7 @@ import kotlin.concurrent.thread
 class MainActivity : FlutterActivity() {
     private var source: File? = null
     private var reply: MethodChannel.Result? = null
+    private var voice: Voice? = null
 
     /// Other apps can start this one with options of their choice, such as another server to sync with.
     /// Only a test build listens to them.
@@ -22,6 +23,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        voice = Voice(this, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "paperdesk/files").setMethodCallHandler { call, result ->
             if (call.method != "save") return@setMethodCallHandler result.notImplemented()
             if (reply != null) return@setMethodCallHandler result.error("busy", "Another file is being saved", null)
@@ -38,6 +40,16 @@ class MainActivity : FlutterActivity() {
                 done { it.error("save", e.message, null) }
             }
         }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        voice?.answered(requestCode, grantResults)
+    }
+
+    override fun onDestroy() {
+        voice?.close()
+        super.onDestroy()
     }
 
     @Deprecated("Deprecated in Java")

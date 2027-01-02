@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart' hide Ink;
 import 'package:paperdesk/app_services.dart';
 import 'package:paperdesk/core/annotation.dart';
+import 'package:paperdesk/core/store.dart' show Meta;
 import 'package:paperdesk/main.dart';
 import 'package:paperdesk/ui/glass/glass.dart';
 import 'package:paperdesk/ui/glass/themes.dart';
@@ -84,6 +85,21 @@ void main() {
     await t.pump(const Duration(seconds: 3)); // timers of the closed paper
   });
 
+  testWidgets('the second of two taps on "Back" right after one another does not go into the search', (t) async {
+    await show(t);
+    await t.tap(find.text('One page.pdf'));
+    await until(t, () => find.byType(PdfViewer).evaluate().isNotEmpty);
+    final at = t.getCenter(find.byTooltip('Back'));
+    await t.tapAt(at);
+    await t.pump();
+    for (var i = 0; i < 20; i++) {
+      await t.tapAt(at);
+      await t.pump(const Duration(milliseconds: 16));
+      expect(t.testTextInput.isVisible, isFalse, reason: '$i pictures later');
+    }
+    await t.pump(const Duration(seconds: 3));
+  });
+
   testWidgets('the second of two quick taps on "Back" does not go into the search of the library', (t) async {
     await show(t);
     await t.tap(find.text('One page.pdf'));
@@ -102,6 +118,23 @@ void main() {
     await t.tapAt(at);
     await t.pump(const Duration(milliseconds: 100));
     expect(writes(), isTrue, reason: 'a moment later it is meant');
+    await t.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('back from the chats the library is as it was, and shows what changed meanwhile', (t) async {
+    await show(t);
+    final d = app.store.docs().single;
+    for (final changed in [false, true]) {
+      await t.tap(find.text('Chats'));
+      await t.pumpAndSettle();
+      expect(find.text('One page.pdf'), findsNothing);
+      if (changed) app.store.setMeta(d.id, Meta.favourite, true);
+      await t.pump();
+      await t.tap(find.byTooltip('Back'));
+      await t.pumpAndSettle();
+      expect(find.text('One page.pdf'), findsOneWidget);
+      expect(find.byIcon(Icons.star), changed ? findsOneWidget : findsNothing);
+    }
     await t.pump(const Duration(seconds: 3));
   });
 
@@ -738,15 +771,15 @@ void main() {
     await t.pump(const Duration(seconds: 3));
   });
 
-  test('a dark theme turns scans, also those with words behind them, but neither figures nor dark slides', () async {
+  test('a dark theme changes scans, also those with words behind them, but neither photos nor dark slides', () async {
     final paper = await PdfDocument.openFile('test/pdfs/scans.pdf');
     addTearDown(paper.dispose);
     expect(
       [for (final p in paper.pages) await Darkening.of(p)],
       [
         Darkening.recolour, // words
-        Darkening.turn, // a scan
-        Darkening.turn, // one with words behind it
+        Darkening.recolour, // a scan: a picture that is mostly white is no photo
+        Darkening.recolour, // one with words behind it
         Darkening.recolour, // words and a dark photo
         Darkening.recolour, // only a dark photo
         Darkening.none, // a slide, white on dark blue
@@ -759,8 +792,7 @@ void main() {
       expect(
         [for (final d in Darkening.values) light.after(d)],
         switch (p.pageNumber) {
-          1 || 4 => [false, false, true],
-          2 || 3 => [true, false, true],
+          <= 4 => [false, false, true],
           5 => [false, true, false],
           _ => [true, true, false],
         },

@@ -177,6 +177,7 @@ Future<void> chooseTheme(BuildContext context, {Behind behind = Behind.app}) asy
     context,
     from: box.localToGlobal(Offset.zero, ancestor: overlay) & box.size,
     behind: behind,
+    waits: true,
     items: [
       for (final t in AppTheme.all)
         PopupMenuItem(
@@ -196,7 +197,7 @@ Future<void> chooseTheme(BuildContext context, {Behind behind = Behind.app}) asy
         ),
     ],
   );
-  // All changes together: the app waits for the pages.
+  // All changes together: the app waits for the pages, which were being drawn while the menu closed.
   await pagesAhead?.draw(id == null ? null : AppTheme.of(id).page);
   if (id != null) choice?.value = id;
 }

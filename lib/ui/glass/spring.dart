@@ -25,6 +25,33 @@ class GlassSprings {
       );
 }
 
+/// [way], for which no picture comes late: after a pause, in which the app was busy, it goes on from where it was. By the clock it would
+/// jump over what nobody has seen, or be over at once.
+class Unhurried extends Simulation {
+  Unhurried(this.way);
+  final Simulation way;
+
+  /// From one picture to the next, in seconds: what counts as a pause, and the step after one. All pauses together hold it up by [most]: on
+  /// a device that is slow all the time a menu would crawl, and a finger would meet an entry that is still on its way.
+  static const pause = 1 / 15, step = 1 / 60, most = 0.15;
+  double _last = 0, _held = 0;
+
+  double _at(double time) {
+    if (time > _last) {
+      if (time - _last > pause) _held += math.min(time - _last - step, most - _held);
+      _last = time;
+    }
+    return _last - _held;
+  }
+
+  @override
+  double x(double time) => way.x(_at(time));
+  @override
+  double dx(double time) => way.dx(_at(time));
+  @override
+  bool isDone(double time) => way.isDone(_at(time));
+}
+
 extension SpringTo on AnimationController {
   /// May be called at any time: position and speed are kept, so that a movement can turn round half-way. Needs a controller without
   /// bounds.

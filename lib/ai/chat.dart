@@ -82,6 +82,7 @@ class Question {
     required this.text,
     this.parts = const [],
     this.paper = true,
+    this.spoken = false,
     this.base,
   });
 
@@ -97,6 +98,9 @@ class Question {
   /// The text of the paper goes along.
   final bool paper;
 
+  /// It was asked by voice, and the answer is read aloud.
+  final bool spoken;
+
   /// Which PDF it was asked about (its MD5).
   final String? base;
 
@@ -108,6 +112,7 @@ class Question {
     't': text,
     if (parts.isNotEmpty) 'parts': [for (final p in parts) p.toJson()],
     'paper': paper,
+    if (spoken) 'spoken': true,
     'base': ?base,
   };
 }
@@ -313,6 +318,7 @@ class ChatBook {
               text: m['t'] as String? ?? '',
               parts: [for (final p in m['parts'] as List? ?? const []) ?Part.fromJson(p)],
               paper: m['paper'] != false,
+              spoken: m['spoken'] == true,
               base: m['base'] as String?,
             ),
           );
@@ -395,6 +401,7 @@ class ChatBook {
     required String ai,
     String? model,
     String? base,
+    bool spoken = false,
   }) {
     final before = this.chat(doc, chat);
     final q = Question(
@@ -405,6 +412,7 @@ class ChatBook {
       text: text,
       parts: parts,
       paper: paper,
+      spoken: spoken,
       base: base,
     );
     store.atomically(() {

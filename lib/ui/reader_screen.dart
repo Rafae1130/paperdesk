@@ -10,6 +10,7 @@ import 'package:pdfrx/pdfrx.dart';
 import '../ai/ai.dart' show chatOn;
 import '../ai/chat.dart' show Figure, Part, Passage;
 import '../ai/chat_panel.dart';
+import '../ai/voice_bar.dart';
 import '../ai/paper.dart';
 import '../app_services.dart';
 import '../core/annotation.dart';
@@ -27,6 +28,7 @@ import 'glass/top_bar.dart';
 import 'mark_list.dart';
 import 'mark_text.dart';
 import 'message.dart';
+import 'new_version_button.dart';
 import 'options_card.dart';
 import 'page_map.dart';
 import 'pages_control.dart';
@@ -138,7 +140,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   late final _desk = ChatDesk(widget.app.chats, widget.docId);
   bool _chatting = false;
-  final _chatButton = GlobalKey(), _listButton = GlobalKey();
+  final _chatButton = GlobalKey(), _listButton = GlobalKey(), _blob = GlobalKey<VoiceBlobState>();
 
   /// What the panel at the side shows, or showed last: it can be pulled back while it goes away.
   bool _chatLast = false;
@@ -490,6 +492,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   titleSpacing: 0,
                   title: _title(),
                   actions: _barButtons([
+                    if (wide) const NewVersionButton(behind: Behind.pages),
                     if (MediaQuery.sizeOf(context).width >= ThemeButton.room) const ThemeButton(behind: Behind.pages),
                     IconButton(
                       tooltip: 'Undo',
@@ -537,61 +540,78 @@ class _ReaderScreenState extends State<ReaderScreen> {
                         onClose: _toggleSearch,
                       ),
                     Expanded(
-                      child: SidePanel(
-                        open: (_chatting || _listing) && wide,
-                        onOpen: _chatLast ? _chat : _list,
-                        width: _chatting ? chatWidth : _listWidth,
-                        surface: _chatting ? GlassLook.of(context).chat : null,
-                        opacity: _chatting ? SidePanel.chatOpacity : SidePanel.listOpacity,
-                        spot: _chatting ? spot : null,
-                        onSpot: _chatting ? (to) => setState(() => widget.app.chats.spot = to) : null,
-                        high: _chatting ? size.high : null,
-                        onSize: _chatting
-                            ? (width, high) => setState(() => widget.app.chats.resize(width, high))
-                            : null,
-                        button: () => placeOf(_chatLast ? _chatButton : _listButton),
-                        panel: _chatting
-                            ? _chatPanel(floating: true)
-                            : _listing
-                            ? _markList()
-                            : const SizedBox.shrink(),
-                        // Floating, so the page does not jump when a tool is picked. The web version's pages have the bar in them.
-                        page: Stack(
-                          children: [
-                            Positioned.fill(child: _paperPages()),
-                            if (_offers() case final o? when !kIsWeb)
-                              beside(
-                                Align(
-                                  alignment: o.atTop ? Alignment.topCenter : Alignment.bottomCenter,
-                                  child: SafeArea(
-                                    child: ExcludeFocus(
-                                      child: OptionsCard(o, button: () => _toolBar.currentState?.inUse),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            if (!kIsWeb && _open)
-                              beside(
-                                Align(
-                                  alignment: Alignment.bottomCenter,
-                                  child: SafeArea(
-                                    minimum: const EdgeInsets.only(bottom: GlassToolBar.edge),
-                                    child: ExcludeFocus(
-                                      child: GlassToolBar(
-                                        key: _toolBar,
-                                        tools: _tools(),
-                                        motion: _motion,
-                                        page: _pageShown,
-                                        pages: () => _viewer.isReady ? _viewer.pageCount : null,
+                      child: Stack(
+                        children: [
+                          Positioned.fill(
+                            child: SidePanel(
+                              open: (_chatting || _listing) && wide,
+                              onOpen: _chatLast ? _chat : _list,
+                              width: _chatting ? chatWidth : _listWidth,
+                              surface: _chatting ? GlassLook.of(context).chat : null,
+                              opacity: _chatting ? SidePanel.chatOpacity : SidePanel.listOpacity,
+                              spot: _chatting ? spot : null,
+                              onSpot: _chatting ? (to) => setState(() => widget.app.chats.spot = to) : null,
+                              high: _chatting ? size.high : null,
+                              onSize: _chatting
+                                  ? (width, high) => setState(() => widget.app.chats.resize(width, high))
+                                  : null,
+                              button: () =>
+                                  (_chatLast ? _blob.currentState?.place : null) ??
+                                  placeOf(_chatLast ? _chatButton : _listButton),
+                              panel: _chatting
+                                  ? _chatPanel(floating: true)
+                                  : _listing
+                                  ? _markList()
+                                  : const SizedBox.shrink(),
+                              // Floating, so the page does not jump when a tool is picked. The web version's pages have the bar in them.
+                              page: Stack(
+                                children: [
+                                  Positioned.fill(child: _paperPages()),
+                                  if (_offers() case final o? when !kIsWeb)
+                                    beside(
+                                      Align(
+                                        alignment: o.atTop ? Alignment.topCenter : Alignment.bottomCenter,
+                                        child: SafeArea(
+                                          child: ExcludeFocus(
+                                            child: OptionsCard(o, button: () => _toolBar.currentState?.inUse),
+                                          ),
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                ),
+                                  if (!kIsWeb && _open)
+                                    beside(
+                                      Align(
+                                        alignment: Alignment.bottomCenter,
+                                        child: SafeArea(
+                                          minimum: const EdgeInsets.only(bottom: GlassToolBar.edge),
+                                          child: ExcludeFocus(
+                                            child: GlassToolBar(
+                                              key: _toolBar,
+                                              tools: _tools(),
+                                              motion: _motion,
+                                              page: _pageShown,
+                                              pages: () => _viewer.isReady ? _viewer.pageCount : null,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  if (_chatting && !wide && !_reader.tool.asks)
+                                    Positioned.fill(child: _chatPanel(floating: false)),
+                                ],
                               ),
-                            if (_chatting && !wide && !_reader.tool.asks)
-                              Positioned.fill(child: _chatPanel(floating: false)),
-                          ],
-                        ),
+                            ),
+                          ),
+                          Positioned.fill(
+                            child: VoiceBlob(
+                              key: _blob,
+                              voice: widget.app.chats.voice,
+                              desk: _desk,
+                              small: !_chatting,
+                              onOpen: () => _chat(true),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     if (_listing && !wide) SizedBox(height: 220, child: _markList()),

@@ -11,6 +11,7 @@ import 'ai/chats.dart';
 import 'ai/claude.dart';
 import 'ai/gpt.dart';
 import 'ai/gpt_access.dart';
+import 'ai/voice/voice.dart';
 import 'core/drive_pdf.dart';
 import 'core/pdf_shelf.dart';
 import 'core/remote.dart';
@@ -37,6 +38,8 @@ class Options {
         openaiServer = Uri.parse(a.substring('--openai-server='.length));
       } else if (a.startsWith('--claude=')) {
         claude = a.substring('--claude='.length).split('|');
+      } else if (a.startsWith('--sound=')) {
+        sound = a.substring('--sound='.length);
       } else if (a.startsWith('--pdf-idle=')) {
         pdfIdle = Duration(seconds: int.parse(a.substring('--pdf-idle='.length)));
       } else if (!a.startsWith('--')) {
@@ -53,6 +56,9 @@ class Options {
   /// A stand-in for OpenAI (tool/fake_openai.mjs), and what to start in place of the Claude Code program, its parts divided by "|".
   Uri? openaiServer;
   List<String>? claude;
+
+  /// A recorded question (WAV, 16000 values a second) in place of the microphone; what is read aloud then makes no sound.
+  String? sound;
 
   /// How long a paper is left alone before its PDF in Drive gets the new marks.
   Duration pdfIdle = const Duration(minutes: 1);
@@ -78,7 +84,7 @@ class AppServices {
             : GptDeskAccess(store, net, File(path.join(_root, 'chatgpt_signin.json')), auth: test, api: test),
       ),
       kIsWeb ? const NoClaude() : ClaudeCode(path.join(_root, 'claude_empty'), program: o.claude),
-    ]);
+    ], device: () => makeVoice(_root, sound: o.sound));
   }
 
   late TokenSource _token;
@@ -112,6 +118,7 @@ class AppServices {
       final auth = app._auth(GoogleClient.fromJson(await app._clientFile.readAsString()));
       if (auth.signedIn) app._syncWith(auth.accessToken);
     }
+    if (!app.connected) app.store.clearTrash(connected: false);
     return app;
   }
 
@@ -150,6 +157,9 @@ class AppServices {
   final Store store;
   final String _root, pdfDir;
   SyncEngine? _engine;
+
+  /// With Google Drive, also while there is no connection.
+  bool get connected => _engine != null;
   late final sync = SyncSchedule(store);
 
   /// Puts the marks into the PDFs in Drive.

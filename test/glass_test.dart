@@ -8,6 +8,7 @@ import 'package:paperdesk/ui/glass/genie.dart';
 import 'package:paperdesk/ui/glass/glass.dart';
 import 'package:paperdesk/ui/glass/themes.dart';
 import 'package:paperdesk/ui/glass/glass_menu.dart';
+import 'package:paperdesk/ui/glass/screen_route.dart';
 import 'package:paperdesk/ui/glass/side_panel.dart';
 import 'package:paperdesk/ui/glass/spring.dart';
 import 'package:paperdesk/ui/glass/tool_bar.dart';
@@ -301,6 +302,103 @@ void main() {
     await t.pumpAndSettle();
     expect(grown(t), 1);
   });
+
+  test('a movement does not jump after a pause of the device', () {
+    final way = Unhurried(GlassSprings.towards(GlassSprings.menu, 0, 1, 0));
+    final plain = GlassSprings.towards(GlassSprings.menu, 0, 1, 0);
+    expect(way.x(1 / 60), closeTo(plain.x(1 / 60), 1e-6));
+    expect(way.x(7 / 60), closeTo(plain.x(2 / 60), 1e-6), reason: 'a pause of 0.1 s counts as one picture');
+    expect(way.x(8 / 60), closeTo(plain.x(3 / 60), 1e-6));
+    final slow = Unhurried(GlassSprings.towards(GlassSprings.menu, 0, 1, 0));
+    for (var i = 1; i <= 10; i++) {
+      slow.x(i / 10);
+    }
+    expect(slow.x(1), closeTo(plain.x(0.85), 1e-6), reason: 'always slow, it is not held up for ever');
+  });
+
+  testWidgets('an entry with a tick begins where the others do', (t) async {
+    for (final ticked in [false, true]) {
+      await t.pumpWidget(
+        app(
+          GlassMenuButton<int>(
+            tooltip: 'More',
+            itemBuilder: (_) => [
+              const PopupMenuItem(value: 1, child: Text('Rename')),
+              tickedMenuItem(ticked: ticked, value: 2, name: 'Never send to an AI'),
+            ],
+          ),
+        ),
+      );
+      await t.tap(find.byTooltip('More'));
+      await t.pumpAndSettle();
+      expect(t.getTopLeft(find.text('Never send to an AI')).dx, t.getTopLeft(find.text('Rename')).dx);
+      expect(find.byIcon(Icons.check), ticked ? findsOneWidget : findsNothing);
+      await t.tapAt(const Offset(20, 500)); // beside it
+      await t.pumpAndSettle();
+    }
+  });
+
+  testWidgets('a menu that is waited for tells the choice only when it is gone', (t) async {
+    String? chosen;
+    await t.pumpWidget(
+      app(
+        Builder(
+          builder: (context) => TextButton(
+            onPressed: () async => chosen = await showGlassMenu(
+              context,
+              from: const Rect.fromLTWH(600, 10, 40, 40),
+              waits: true,
+              items: const [PopupMenuItem(value: 'a', child: Text('Black'))],
+            ),
+            child: const Text('Open'),
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.text('Open'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Black'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 30));
+    expect(chosen, isNull);
+    expect(grown(t), greaterThan(0.3));
+    await t.pumpAndSettle();
+    expect(chosen, 'a');
+  });
+
+  testWidgets('a window as large as the screen fades, and a swipe from the left edge closes it on an iPad', (t) async {
+    await t.pumpWidget(
+      app(
+        Builder(
+          builder: (context) => TextButton(
+            onPressed: () => Navigator.of(context).push(
+              ScreenRoute<void>(
+                builder: (_) => const Scaffold(body: Center(child: Text('All chats'))),
+              ),
+            ),
+            child: const Text('Open'),
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.text('Open'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 16));
+    final seen = t.widget<FadeTransition>(
+      find.ancestor(of: find.text('All chats'), matching: find.byType(FadeTransition)).first,
+    );
+    expect(seen.opacity.value, inExclusiveRange(0, 1));
+    final at = t.getCenter(find.text('All chats'));
+    await t.pumpAndSettle();
+    expect(seen.opacity.value, 1);
+    expect(t.getCenter(find.text('All chats')), at, reason: 'nothing is pushed aside');
+    await t.flingFrom(const Offset(400, 300), const Offset(200, 0), 900);
+    await t.pumpAndSettle();
+    expect(find.text('All chats'), findsOneWidget, reason: 'not from the middle');
+    await t.flingFrom(const Offset(6, 300), const Offset(200, 0), 900);
+    await t.pumpAndSettle();
+    expect(find.text('All chats'), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('with less movement a menu is there and gone at once', (t) async {
     less.value = true;

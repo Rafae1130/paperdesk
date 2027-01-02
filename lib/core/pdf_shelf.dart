@@ -78,6 +78,7 @@ class PdfShelf {
     final it = await PdfContents.of(await source.readAsBytes());
     if (_known(it) == null) await look();
     if (_known(it) case final d?) {
+      if (d.deleted && d.state == DocState.gone) store.sendAnew(d.id);
       if (store.isTrashed(d)) store.setMeta(d.id, Meta.trashed, false);
       if (d.path != null && await fileExists(d.path!)) return d.id;
       final part = p.join(dir, '${d.id}.part');

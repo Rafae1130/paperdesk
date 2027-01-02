@@ -7,6 +7,7 @@ import '../ai/ai.dart' show chatOn;
 import '../ai/chats_screen.dart';
 import '../ai/folder_chat.dart';
 import '../ai/privacy.dart';
+import '../ai/voice_bar.dart';
 import '../app_services.dart';
 import '../core/folders.dart';
 import '../core/store.dart';
@@ -18,15 +19,18 @@ import 'glass/glass_menu.dart';
 import 'glass/library_parts.dart';
 import 'glass/list_bar.dart';
 import 'glass/paper_route.dart';
+import 'glass/screen_route.dart';
 import 'glass/side_panel.dart';
 import 'glass/springy.dart';
 import 'glass/themes.dart';
 import 'glass/top_bar.dart';
 import 'mark_text.dart' show editText;
 import 'message.dart';
+import 'new_version_button.dart';
 import 'reader_screen.dart';
 import 'sync_badge.dart';
 import 'sync_sign.dart';
+import 'trash.dart';
 
 enum _Show { all, favourites, trash, folder }
 
@@ -46,6 +50,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
   String? _folder;
   String _query = '';
   bool _asking = false;
+  late final _kept = KeptFolder(_app.chats.voice);
+  final _blob = GlobalKey<VoiceBlobState>();
 
   AppServices get _app => widget.app;
   Store get _store => _app.store;
@@ -66,6 +72,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   @override
   void initState() {
     super.initState();
+    _counts = _store.changes.listen((_) => _changes++);
     if (widget.openAtStart.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback(
         (_) => _import([for (final f in widget.openAtStart) XFile(f)], open: true),
@@ -129,12 +136,23 @@ class _LibraryScreenState extends State<LibraryScreen> {
   Widget? _last;
   bool _hidden = false;
 
+  /// Something changed while it was hidden.
+  bool _stale = false;
+
+  /// What [_last] was made from, as far as no one tells of it by building this anew.
+  Object? _from;
+  int _changes = 0;
+  late final StreamSubscription<String> _counts;
+  Object get _now => (_changes, _app.chats.spot, _app.chats.size);
+
   /// Runs for a moment once the library is back. The second of two quick taps on "Back" comes to the search field, which is in the same
   /// place, and on a tablet the keyboard would open.
   Timer? _justBack;
 
   @override
   void dispose() {
+    _counts.cancel();
+    _kept.dispose();
     _justBack?.cancel();
     super.dispose();
   }
@@ -145,14 +163,21 @@ class _LibraryScreenState extends State<LibraryScreen> {
   Widget build(BuildContext context) => StreamBuilder(
     stream: _store.changes,
     builder: (context, _) {
-      // Hidden behind a paper it need not follow every stroke. It is built anew when it comes back.
-      final hidden = !TickerMode.valuesOf(context).enabled;
-      if (_hidden && !hidden) {
-        _justBack?.cancel();
-        _justBack = Timer(const Duration(milliseconds: 400), () => setState(() {}));
-      }
+      // Hidden behind a paper it need not follow every stroke. It is built anew when it comes back, if there is anything new.
+      final hidden = !TickerMode.valuesOf(context).enabled, was = _hidden;
       _hidden = hidden;
-      return hidden && _last != null ? _last! : _last = _screen(context);
+      if (hidden && _last != null) {
+        _stale |= was; // the first time it is only told that it is hidden now
+        return _last!;
+      }
+      if (was) {
+        _justBack?.cancel();
+        _justBack = Timer(const Duration(milliseconds: 400), () {});
+        if (!_stale && _from == _now) return _last!;
+      }
+      _stale = false;
+      _from = _now;
+      return _last = _screen(context);
     },
   );
 
@@ -169,8 +194,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
     return GlassScaffold(
       scaffold: _scaffold,
       appBar: GlassTopBar(
-        title: IgnorePointer(
-          ignoring: _justBack?.isActive ?? false,
+        title: DeafWhile(
+          () => _justBack?.isActive ?? false,
           child: TextField(
             cursorOpacityAnimates: cursorFades,
             decoration: const InputDecoration(
@@ -182,6 +207,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
           ),
         ),
         actions: [
+          const NewVersionButton(),
           if (wide)
             TextButton.icon(
               onPressed: () => findPapers(context, _app, _open?.id),
@@ -243,64 +269,88 @@ class _LibraryScreenState extends State<LibraryScreen> {
           ),
         ),
       ),
-      body: SidePanel(
-        open: asking,
-        floats: false, // over the list it would hide the signs at the right
-        onOpen: (on) => setState(() => _asking = on),
-        width: chat,
-        surface: GlassLook.of(context).chat,
-        spot: _app.chats.spot,
-        onSpot: (to) => setState(() => _app.chats.spot = to),
-        high: size.high,
-        onSize: (width, high) => setState(() => _app.chats.resize(width, high)),
-        button: () => placeOf(_askButton),
-        panel: open == null
-            ? const SizedBox.shrink()
-            : FolderChat(
-                key: ValueKey(open.id),
-                app: _app,
-                folder: open.id,
-                onClose: () => setState(() => _asking = false),
-              ),
-        page: Row(
-          children: [
-            if (wide && (!docked || width >= 1100))
-              SizedBox(
-                width: 300,
-                child: GlassSide(
-                  child: Padding(padding: const EdgeInsets.all(10), child: places),
-                ),
-              ),
-            Expanded(
-              child: Column(
+      body: Stack(
+        children: [
+          Positioned.fill(
+            child: SidePanel(
+              open: asking,
+              floats: false, // over the list it would hide the signs at the right
+              onOpen: (on) => setState(() => _asking = on),
+              width: chat,
+              surface: GlassLook.of(context).chat,
+              spot: _app.chats.spot,
+              onSpot: (to) => setState(() => _app.chats.spot = to),
+              high: size.high,
+              onSize: (width, high) => setState(() => _app.chats.resize(width, high)),
+              button: () => _blob.currentState?.place ?? placeOf(_askButton),
+              panel: open == null
+                  ? const SizedBox.shrink()
+                  : FolderChat(
+                      key: ValueKey(open.id),
+                      app: _app,
+                      folder: open.id,
+                      keeper: _kept,
+                      onClose: () => setState(() => _asking = false),
+                    ),
+              page: Row(
                 children: [
-                  if (open != null) FolderHeader(store: _store, folder: open, onOpen: _openFolder),
+                  if (wide && (!docked || width >= 1100))
+                    SizedBox(
+                      width: 300,
+                      child: GlassSide(
+                        child: Padding(padding: const EdgeInsets.all(10), child: places),
+                      ),
+                    ),
                   Expanded(
-                    child: shown.isEmpty && inside.isEmpty
-                        ? Center(
-                            child: Text(
-                              open != null && _query.isEmpty
-                                  ? 'This folder is empty. PDFs you add now go into it.'
-                                  : docs.isEmpty
-                                  ? 'Add a PDF to start your library'
-                                  : 'Nothing here',
-                            ),
-                          )
-                        : ListBar(
-                            child: ListView.builder(
-                              padding: const EdgeInsets.only(bottom: 96),
-                              itemCount: inside.length + shown.length,
-                              itemBuilder: (context, i) => PaperCard(
-                                child: i < inside.length ? _folderRow(inside[i]) : _row(shown[i - inside.length]),
-                              ),
-                            ),
-                          ),
+                    child: Column(
+                      children: [
+                        if (open != null) FolderHeader(store: _store, folder: open, onOpen: _openFolder),
+                        if (_show == _Show.trash) TrashHeader(app: _app),
+                        Expanded(
+                          child: shown.isEmpty && inside.isEmpty
+                              ? Center(
+                                  child: Text(
+                                    open != null && _query.isEmpty
+                                        ? 'This folder is empty. PDFs you add now go into it.'
+                                        : docs.isEmpty
+                                        ? 'Add a PDF to start your library'
+                                        : 'Nothing here',
+                                  ),
+                                )
+                              : ListBar(
+                                  child: ListView.builder(
+                                    padding: const EdgeInsets.only(bottom: 96),
+                                    itemCount: inside.length + shown.length,
+                                    itemBuilder: (context, i) => PaperCard(
+                                      child: i < inside.length ? _folderRow(inside[i]) : _row(shown[i - inside.length]),
+                                    ),
+                                  ),
+                                ),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),
             ),
-          ],
-        ),
+          ),
+          Positioned.fill(
+            child: ListenableBuilder(
+              listenable: _kept,
+              builder: (context, _) => VoiceBlob(
+                key: _blob,
+                voice: _app.chats.voice,
+                desk: _kept.kept?.desk,
+                small: true,
+                above: 72, // the button for new PDFs
+                onOpen: () {
+                  _openFolder(_kept.kept!.folder);
+                  setState(() => _asking = true);
+                },
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -329,7 +379,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
             title: const Text('Chats'),
             onTap: () {
               Scaffold.maybeOf(context)?.closeDrawer();
-              Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ChatsScreen(app: _app)));
+              Navigator.of(context).push(ScreenRoute<void>(builder: (_) => ChatsScreen(app: _app)));
             },
           ),
         // Otherwise it is in the bar, which has no room for it here.
@@ -363,6 +413,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   );
 
   AiPrivacy get _privacy => _app.chats.privacy;
+  Trash get _trash => Trash(context, _app);
 
   /// Opening a paper does not help while its folder is closed.
   void _togglePrivacy(Doc d) {
@@ -373,8 +424,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Widget _row(Doc d) {
-    final marks = _store.marks(d.id);
+    final marks = _store.marks(d.id), trashed = _store.isTrashed(d), days = trashed ? _store.daysLeft(d) : 0;
     final details = [
+      if (trashed) '$days ${days == 1 ? 'day' : 'days'} left',
       if (_folderOf(d) case final f? when f.id != _open?.id) f.path,
       ..._tagsOf(d).map((t) => '#$t'),
       if (marks > 0) '$marks ${marks == 1 ? 'mark' : 'marks'}',
@@ -382,7 +434,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
       if (d.state == DocState.gone) 'Deleted from Drive, kept here',
       if (chatOn && _privacy.closed(d.id)) 'Never sent to an AI',
     ];
-    final trashed = _store.isTrashed(d);
     return ListTile(
       leading: KeyedSubtree(
         key: PaperPlace(d.id),
@@ -403,22 +454,20 @@ class _LibraryScreenState extends State<LibraryScreen> {
           GlassMenuButton<VoidCallback>(
             onSelected: (f) => f(),
             itemBuilder: (_) => [
-              if (trashed)
-                PopupMenuItem(value: () => _store.setMeta(d.id, Meta.trashed, false), child: const Text('Restore'))
-              else ...[
+              if (trashed) ...[
+                PopupMenuItem(value: () => _trash.restore(d), child: const Text('Restore')),
+                PopupMenuItem(value: () => _trash.delete(d), child: const Text('Delete now')),
+              ] else ...[
                 PopupMenuItem(value: () => _rename(d), child: const Text('Rename')),
                 PopupMenuItem(value: () => _move(d), child: const Text('Move to folder')),
                 PopupMenuItem(value: () => _tag(d), child: const Text('Tags')),
                 if (chatOn)
-                  CheckedPopupMenuItem(
-                    checked: _privacy.closed(d.id),
+                  tickedMenuItem(
+                    ticked: _privacy.closed(d.id),
                     value: () => _togglePrivacy(d),
-                    child: const Text('Never send to an AI'),
+                    name: 'Never send to an AI',
                   ),
-                PopupMenuItem(
-                  value: () => _store.setMeta(d.id, Meta.trashed, true),
-                  child: const Text('Move to trash'),
-                ),
+                PopupMenuItem(value: () => _trash.put(d), child: const Text('Delete')),
               ],
             ],
           ),

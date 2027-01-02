@@ -6,6 +6,7 @@ import 'dart:ui' show Offset;
 import 'package:web/web.dart' as web;
 
 import '../../core/timings.dart';
+import '../../platform/platform_web.dart' show keyboardSteps;
 import 'page_stack.dart';
 
 /// How long things take on this device, in a corner of the pages: for reading off or a photo. Nothing of it is kept or sent.
@@ -46,6 +47,7 @@ class TimingBox {
       _finger,
       _pen,
       _line(),
+      if (keyboardSteps.isNotEmpty) 'Keyboard:\n ${keyboardSteps.join('\n ')}',
     ].where((s) => s.isNotEmpty).join('\n');
     if (element.parentNode == null) stack.root.append(element);
   }

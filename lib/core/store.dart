@@ -26,6 +26,9 @@ abstract final class Meta {
   static const lastPage = 'meta:page';
   static const trashed = 'meta:trashed';
 
+  /// Deleted from the Trash. Holds only for a paper that has been in it since: see [Doc.deleted].
+  static const deleted = 'meta:deleted';
+
   static bool isMeta(String recId) => recId.startsWith('meta:');
 }
 
@@ -55,6 +58,7 @@ class Doc {
       uploaded = r['uploaded'] == 1,
       remoteTrashed = r['remote_trashed'] == 1,
       remoteGone = r['remote_gone'] == 1,
+      deleted = r['deleted'] == 1,
       remoteName = r['remote_name'] as String?,
       editSeq = r['edit_seq'] as int,
       pushedSeq = r['pushed_seq'] as int,
@@ -89,6 +93,10 @@ class Doc {
   /// Marks that are in the pages of [file] already, so they must not be drawn again; with their clocks where the file tells them.
   final Map<String, String?> printed;
   final bool uploaded, remoteTrashed, remoteGone;
+
+  /// It was in the Trash of this app and has been deleted from there. Nothing shows it any more, and its PDF belongs into the Trash of
+  /// Google Drive, which keeps it for a while. Whoever takes it out there has it back with its marks: so the entry stays.
+  final bool deleted;
   final int editSeq, pushedSeq;
 
   DocState get state => remoteGone
@@ -147,6 +155,7 @@ class Store {
       ('docs', 'refused_md5', 'TEXT'),
       ('docs', 'printed', 'TEXT'),
       ('docs', 'pushed_clock', 'TEXT'),
+      ('docs', 'trash', 'TEXT'),
       ('recs', 'seen', 'TEXT'),
     ]) {
       if (!_db.select('PRAGMA table_info($table)').any((c) => c['name'] == column)) {
@@ -236,24 +245,31 @@ class Store {
 
   // Papers
 
-  List<Doc> docs() => [for (final r in _db.select('SELECT * FROM docs ORDER BY rowid')) Doc._(r)];
+  static const _docs =
+      "SELECT d.*, EXISTS(SELECT 1 FROM recs t JOIN recs x ON x.doc = t.doc AND x.id = '${Meta.deleted}' "
+      "WHERE t.doc = d.id AND t.id = '${Meta.trashed}' AND t.data ->> 'v' = 1 AND x.data ->> 'v' = 1 AND x.clock > t.clock) "
+      'AS deleted FROM docs d';
 
-  Doc? doc(String id) => _db.select('SELECT * FROM docs WHERE id = ?', [id]).map(Doc._).firstOrNull;
+  List<Doc> docs() => [
+    for (final d in allDocs())
+      if (!d.deleted) d,
+  ];
+
+  /// With those that were deleted from the Trash.
+  List<Doc> allDocs() => [for (final r in _db.select('$_docs ORDER BY rowid')) Doc._(r)];
+
+  Doc? doc(String id) => _db.select('$_docs WHERE id = ?', [id]).map(Doc._).firstOrNull;
 
   /// Every entry of the paper with this [Doc.content]: it may be in the library twice.
   List<Doc> withContent(String content) => [
-    for (final r in _db.select('SELECT * FROM docs WHERE ?1 IN (base_md5, file_md5, md5, id) ORDER BY rowid', [
-      content,
-    ]))
-      Doc._(r),
+    for (final r in _db.select('$_docs WHERE ?1 IN (base_md5, file_md5, md5, id) ORDER BY rowid', [content])) Doc._(r),
   ];
 
-  Doc? docByRemote(String remoteId) =>
-      _db.select('SELECT * FROM docs WHERE remote_id = ?', [remoteId]).map(Doc._).firstOrNull;
+  Doc? docByRemote(String remoteId) => _db.select('$_docs WHERE remote_id = ?', [remoteId]).map(Doc._).firstOrNull;
 
   /// The paper with this base; or the one whose PDF in Drive is this very file, if its base is not known here.
   Doc? docByBase(Fingerprint base) => _db
-      .select('SELECT * FROM docs WHERE base_md5 = ?1 OR md5 = ?1 ORDER BY base_md5 IS ?1 DESC', [base.md5])
+      .select('$_docs WHERE base_md5 = ?1 OR md5 = ?1 ORDER BY deleted, base_md5 IS ?1 DESC', [base.md5])
       .map(Doc._)
       .firstOrNull;
 
@@ -298,7 +314,8 @@ class Store {
 
   /// PDFs that newer ones have replaced. They may still be on the screen, so they go when the app starts the next time.
   List<String> get oldFiles =>
-      ((jsonDecode(kv(_leftKey) ?? '[]') as List).cast<String>().toSet()..removeAll([for (final d in docs()) ?d.path]))
+      ((jsonDecode(kv(_leftKey) ?? '[]') as List).cast<String>().toSet()
+            ..removeAll([for (final d in allDocs()) ?d.path]))
           .toList();
   void forgetOldFiles() => setKv(_leftKey, null);
 
@@ -307,6 +324,127 @@ class Store {
 
   String title(Doc d) => meta(d.id, Meta.title) as String? ?? d.fileName;
   bool isTrashed(Doc d) => meta(d.id, Meta.trashed) as bool? ?? d.remoteTrashed;
+
+  // The Trash. A paper stays in it for [trashDays], and its PDF where it is in Drive. Then, or when the user deletes it there, it is gone from
+  // the app, and the PDF is put into the Trash of Drive, which keeps it for as long again.
+
+  static const trashDays = 30;
+
+  /// When a paper came into the Trash; null if that is not written down.
+  int? _trashedAt(String docId) => switch (rec(docId, Meta.trashed)) {
+    final r? when r.data?['v'] == true => int.parse(r.clock.substring(0, 13)),
+    _ => null,
+  };
+
+  /// For how many days a paper stays in the Trash, 1 on the last.
+  int daysLeft(Doc d) {
+    final at = _trashedAt(d.id);
+    if (at == null) return trashDays;
+    return (trashDays - (now - at) / Duration.millisecondsPerDay).ceil().clamp(1, trashDays);
+  }
+
+  /// Out of the app. [forGood]: nothing of it is in Drive, and nothing will be.
+  void delete(Doc d, {bool forGood = false}) {
+    atomically(() {
+      if (meta(d.id, Meta.trashed) != true) setMeta(d.id, Meta.trashed, true);
+      setMeta(d.id, Meta.deleted, true);
+      if (forGood && !d.uploaded) _forget(d);
+    });
+    _changes.add(d.id);
+  }
+
+  void _forget(Doc d) {
+    _leave(d);
+    for (final table in ['recs', 'carried']) {
+      _db.execute('DELETE FROM $table WHERE doc = ?', [d.id]);
+    }
+    _db.execute('DELETE FROM docs WHERE id = ?', [d.id]);
+    folders.stale();
+  }
+
+  /// Its PDF on this device goes when the app starts the next time.
+  void _leave(Doc d) {
+    if (d.path case final path?) setKv(_leftKey, jsonEncode([...oldFiles, path]));
+    _db.execute('UPDATE docs SET path = NULL WHERE id = ?', [d.id]);
+  }
+
+  /// Deletes what has been in the Trash long enough, and lets go of the PDFs that Drive has in its own Trash. Without Drive a paper that is
+  /// deleted is gone at once.
+  void clearTrash({required bool connected}) {
+    for (final d in allDocs()) {
+      if (d.deleted) {
+        if (!connected && !d.uploaded) {
+          atomically(() => _forget(d));
+          _changes.add(d.id);
+        } else if (d.isHere && (d.remoteTrashed || d.remoteGone)) {
+          atomically(() => _leave(d));
+        }
+      } else if (isTrashed(d)) {
+        final at = _trashedAt(d.id);
+        // Put into the Trash of Drive by hand: from now on.
+        if (at == null) {
+          setMeta(d.id, Meta.trashed, true);
+        } else if (now - at >= trashDays * Duration.millisecondsPerDay) {
+          delete(d, forGood: !connected);
+        }
+      }
+    }
+  }
+
+  /// Follows what the user does with Drive's own Trash in Drive itself: what is put there is in the Trash here too, and what is taken out is
+  /// back. To be called when the notes that came with it have been read: a device says there that it deletes before it does. [only]: one.
+  ///
+  /// A device that did it, and one that has undone it since, must not be taken for the user. So `docs.trash` says for each paper whether it
+  /// was in there when last looked at, by which record here, and the last deletion that was seen carried out.
+  void followTrash({String? only}) {
+    for (final row in _db.select(
+      "SELECT id, trash FROM docs WHERE (remote_trashed = 1 OR trash IS NULL OR trash LIKE '1%') AND (?1 IS NULL OR id = ?1)",
+      [only],
+    )) {
+      final d = doc(row['id'] as String)!, old = row['trash'] as String?;
+      var [was, by, done] = old?.split('|') ?? ['', '', ''];
+      atomically(() {
+        final deletion = rec(d.id, Meta.deleted);
+        String why() => d.deleted
+            ? deletion!.clock
+            : isTrashed(d)
+            ? rec(d.id, Meta.trashed)?.clock ?? 'drive'
+            : '';
+        final there = d.remoteTrashed;
+        if (there) {
+          final carriedOut = deletion != null && deletion.clock != done;
+          if (was == '0' && why() == '' && !carriedOut) setMeta(d.id, Meta.trashed, true); // by the user
+          if (d.deleted || was != '1' && carriedOut) {
+            by = deletion!.clock;
+          } else if (by == '' || by != deletion?.clock) {
+            by = why();
+          }
+          done = deletion?.clock ?? '';
+        } else {
+          if (was == '1' && by != '' && by == why()) setMeta(d.id, Meta.trashed, false); // by the user
+          by = '';
+        }
+        final now = '${there ? 1 : 0}|$by|$done';
+        if (now != old) _db.execute('UPDATE docs SET trash = ? WHERE id = ?', [now, d.id]);
+      });
+    }
+  }
+
+  /// A device put the PDF into Drive's own Trash, and the paper is no longer deleted: it has been restored, perhaps to be put into the
+  /// Trash of this app once more, where its PDF stays in its place.
+  bool belongsBack(Doc d) {
+    if (!d.remoteTrashed || d.deleted) return false;
+    if (!isTrashed(d)) return true;
+    final by = (_db.select('SELECT trash FROM docs WHERE id = ?', [d.id]).single['trash'] as String?)?.split('|')[1];
+    return by != null && by != '' && by == rec(d.id, Meta.deleted)?.clock;
+  }
+
+  /// Google Drive has removed it for good, and the user adds it again: it is sent as a new one.
+  void sendAnew(String docId) => _db.execute(
+    "UPDATE docs SET remote_id = NULL, uploaded = 0, remote_trashed = 0, trash = NULL, remote_gone = 0, remote_name = NULL, "
+    "notes_id = NULL, edit_seq = edit_seq + 1, pushed_seq = 0, pushed_clock = '' WHERE id = ?",
+    [docId],
+  );
 
   // Records
 
@@ -543,7 +681,7 @@ class Store {
       r.seen == null ? null : jsonEncode(r.seen),
     ]);
     if (!Meta.isMeta(r.id)) (_written[docId] ??= []).add(r.id);
-    if (r.id == Meta.folder || r.id == Meta.trashed) folders.stale();
+    if (r.id == Meta.folder || r.id == Meta.trashed || r.id == Meta.deleted) folders.stale();
     if (Meta.isMeta(r.id)) _facts[docId] = facts(docId) + 1;
   }
 

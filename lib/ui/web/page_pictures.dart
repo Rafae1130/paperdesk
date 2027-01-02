@@ -369,7 +369,7 @@ class Pictures {
         flags: switch (darkening) {
           Darkening.none => _forDisplay,
           Darkening.recolour => _forDisplay | PdfPageRenderFlags.darkMode,
-          Darkening.turn => _forDisplay | PdfPageRenderFlags.invertColors,
+          Darkening.turn => _forDisplay | PdfPageRenderFlags.darkMode | PdfPageRenderFlags.invertColors,
         },
         priority: small ? PdfPageRenderPriority.normal : PdfPageRenderPriority.high,
       );

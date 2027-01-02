@@ -11,6 +11,8 @@ import 'folder_paper.dart';
 import 'paper.dart';
 import 'privacy.dart';
 import 'prompt.dart';
+import 'voice/voice.dart';
+import 'voice_chat.dart';
 
 /// An answer that is coming in.
 class Coming {
@@ -30,12 +32,16 @@ class Coming {
 
 /// The chats, and the answers that are coming in. Belongs to the app and not to the panel: an answer goes on when the paper is closed.
 class AiChats extends ChangeNotifier {
-  AiChats(this.store, this.ais) : book = ChatBook(store), privacy = AiPrivacy(store) {
+  AiChats(this.store, this.ais, {this.device}) : book = ChatBook(store), privacy = AiPrivacy(store) {
     book.recover();
     _seen = {for (final d in store.docs()) d.id: store.facts(d.id)};
     _sub = store.changes.listen(_changed);
     _spreadSoon();
   }
+
+  /// Talking instead of writing.
+  late final voice = VoiceChat(this, device?.call());
+  final Voice? Function()? device;
 
   final Store store;
   final List<Ai> ais;
@@ -163,6 +169,7 @@ class AiChats extends ChangeNotifier {
     required List<Part> parts,
     required bool whole,
     required Ai by,
+    bool spoken = false,
   }) {
     _check(paper);
     final q = book.ask(
@@ -174,6 +181,7 @@ class AiChats extends ChangeNotifier {
       ai: by.id,
       model: modelOf(by),
       base: paper.base,
+      spoken: spoken,
     );
     setOpen(paper.doc, chat);
     return answer(paper, q, by: by);
@@ -348,6 +356,7 @@ class AiChats extends ChangeNotifier {
 
   @override
   void dispose() {
+    voice.dispose();
     for (final chat in [...coming.keys]) {
       stop(chat);
     }

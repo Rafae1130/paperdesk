@@ -41,6 +41,16 @@ class FakeCloud {
   int count(RemoteKind kind) => _files.values.where((f) => f.kind == kind).length;
   String nameOf(String id) => _files[id]!.name;
   bool trashedOf(String id) => _files[id]!.trashed;
+  List<String> get pdfs => [
+    for (final e in _files.entries)
+      if (e.value.kind == RemoteKind.pdf) e.key,
+  ];
+
+  /// What the user does in Drive itself.
+  void trash(String id, bool on) {
+    _files[id]!.trashed = on;
+    _touch(id);
+  }
 
   void deleteForever(String id) {
     _files.remove(id);

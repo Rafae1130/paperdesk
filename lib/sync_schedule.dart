@@ -145,7 +145,7 @@ class SyncSchedule {
     } else if (_failures > 0) {
       // In use: as often as when all is well, so that it catches up soon after the connection is back.
       _plan(_idle ? Duration(seconds: 2 << _failures.clamp(1, 6)) : _whileActive);
-    } else if (problem == null && (_store.folders.pending || _store.docs().any((d) => d.canSend))) {
+    } else if (problem == null && (_store.folders.pending || _store.allDocs().any((d) => d.canSend))) {
       soon();
     } else {
       _plan(

@@ -125,6 +125,9 @@ String questionText(Question q, {bool pictures = true}) => [
             '${pictures ? '; the picture shows it.' : ' (the picture is not shown again).'}',
     },
   'The reader asks: ${q.text.isEmpty ? 'Explain this.' : q.text}',
+  if (q.spoken)
+    '(Asked aloud and written down by a machine, so a word may be wrong. The answer is read out to the reader: unless more is asked for, '
+        'give it in two to five short sentences as they are spoken, without lists, bold words or formulas.)',
 ].join('\n\n');
 
 /// The talk so far, for an AI that keeps nothing of it, and for one that was not part of it. Of a very long one the beginning is left out.

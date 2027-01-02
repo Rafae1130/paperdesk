@@ -6,6 +6,7 @@ import '../ui/field_rim.dart';
 import '../ui/glass/chat_pane.dart';
 import '../ui/glass/glass.dart';
 import '../ui/glass/library_parts.dart';
+import '../ui/glass/screen_route.dart';
 import '../ui/glass/top_bar.dart';
 import '../ui/mark_text.dart' show editText;
 import '../ui/reader_screen.dart';
@@ -31,7 +32,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
     // Without the PDF, perhaps without internet, it can still be read.
     if (_store.doc(c.doc)?.isHere ?? false) return openPaper(context, widget.app, c.doc, chat: c.id);
     await Navigator.of(context).push(
-      MaterialPageRoute<void>(
+      ScreenRoute<void>(
         builder: (_) => ChatReader(app: widget.app, doc: c.doc, chat: c.id),
       ),
     );

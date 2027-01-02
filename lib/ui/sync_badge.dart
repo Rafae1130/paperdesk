@@ -45,7 +45,7 @@ class SyncBadge extends StatelessWidget {
   );
 
   (IconData, String) _status(SyncState state) {
-    final docs = docId == null ? app.store.docs() : [?app.store.doc(docId!)];
+    final docs = docId == null ? app.store.allDocs() : [?app.store.doc(docId!)];
     final waiting = docs.where((d) => d.pending).length + (docId == null && app.store.folders.pending ? 1 : 0);
     return switch (state) {
       SyncState.off => (Icons.cloud_off_outlined, 'Only on this device. Connect Google Drive'),

@@ -153,7 +153,8 @@ class PdfSchedule extends ChangeNotifier {
   bool _wants(Doc d) =>
       d.uploaded &&
       d.state != DocState.gone &&
-      !_store.isTrashed(d) &&
+      !d.deleted &&
+      !d.remoteTrashed &&
       (DrivePdfs.stand(_store, d).$1 == PdfStand.toWrite || PdfNote.of(_store, d.id).unchecked != null);
 
   Future<void> _turn() async {
@@ -254,8 +255,8 @@ class PdfSchedule extends ChangeNotifier {
 
   PaperSign sign(Doc d) {
     if (d.state == DocState.gone) return PaperSign.gone;
-    final state = _sync.state.value, trashed = _store.isTrashed(d);
-    final (stand, _) = trashed ? (PdfStand.upToDate, null) : DrivePdfs.stand(_store, d);
+    final state = _sync.state.value;
+    final (stand, _) = d.remoteTrashed ? (PdfStand.upToDate, null) : DrivePdfs.stand(_store, d);
     final sent = d.state == DocState.synced;
     if (sent && stand == PdfStand.upToDate && d.remoteId != null) {
       return state == SyncState.off ? PaperSign.off : PaperSign.done;

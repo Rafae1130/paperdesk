@@ -326,6 +326,18 @@ class Folders {
   /// What is in it moves up to the folder above. Nothing else is deleted.
   void delete(String id) => _edit(() => _put(id, 'gone', true));
 
+  /// The folder and all its subfolders.
+  void deleteAll(String id) {
+    void go(Folder f) {
+      for (final c in f.children.toList()) {
+        go(c);
+      }
+      delete(f.id);
+    }
+
+    if (tree[id] case final f?) go(f);
+  }
+
   void closeToAi(String id, bool closed) => _edit(() => _put(id, 'noai', closed));
 
   /// Puts a paper into a folder, or into none.

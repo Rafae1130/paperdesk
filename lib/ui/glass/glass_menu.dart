@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' show SemanticsRole;
 
@@ -39,13 +40,36 @@ class GlassMenuButton<T> extends StatelessWidget {
   );
 }
 
+/// An entry that is on or off. Its tick stands at the end, so that the words begin where those of the other entries do, which
+/// [CheckedPopupMenuItem] does not do.
+PopupMenuItem<T> tickedMenuItem<T>({
+  required bool ticked,
+  required T value,
+  bool enabled = true,
+  required String name,
+}) => PopupMenuItem(
+  value: value,
+  enabled: enabled,
+  child: Semantics(
+    checked: ticked,
+    child: Row(
+      children: [
+        Expanded(child: Text(name)),
+        if (ticked) const Padding(padding: EdgeInsets.only(left: 12), child: Icon(Icons.check, size: 20)),
+      ],
+    ),
+  ),
+);
+
 /// Opens a menu beside [from], a place on the navigator. If the last one at this place is still closing, the new one goes on from there.
+/// [waits]: until it is gone, for a choice that keeps the app so busy that the menu would stick on its way.
 Future<T?> showGlassMenu<T>(
   BuildContext context, {
   required Rect from,
   required List<PopupMenuEntry<T>> items,
   Behind behind = Behind.app,
-}) {
+  bool waits = false,
+}) async {
   final before = _GlassMenuRoute._last;
   final route = _GlassMenuRoute<T>(
     from: from,
@@ -57,7 +81,9 @@ Future<T?> showGlassMenu<T>(
     before: before != null && before.closing && before.from.overlaps(from) ? before : null,
   );
   _GlassMenuRoute._last = route;
-  return Navigator.of(context).push(route);
+  final value = await Navigator.of(context).push(route);
+  if (waits) await route._gone.future;
+  return value;
 }
 
 class _GlassMenuRoute<T> extends PopupRoute<T> {
@@ -83,6 +109,12 @@ class _GlassMenuRoute<T> extends PopupRoute<T> {
   bool get closing => controller?.status == AnimationStatus.reverse;
   final _replaced = ValueNotifier(false);
 
+  /// Nothing of it is to be seen any more.
+  final _gone = Completer<void>();
+  void _look() {
+    if (closing && controller!.value < 0.03 && !_gone.isCompleted) _gone.complete();
+  }
+
   @override
   final String barrierLabel;
   @override
@@ -93,7 +125,8 @@ class _GlassMenuRoute<T> extends PopupRoute<T> {
   Duration get transitionDuration => const Duration(milliseconds: 300);
 
   @override
-  AnimationController createAnimationController() => AnimationController.unbounded(vsync: navigator!);
+  AnimationController createAnimationController() =>
+      AnimationController.unbounded(vsync: navigator!)..addListener(_look);
 
   @override
   Simulation createSimulation({required bool forward}) {
@@ -104,12 +137,13 @@ class _GlassMenuRoute<T> extends PopupRoute<T> {
       (at, speed) = (b.controller!.value, b.controller!.velocity);
       b._replaced.value = true;
     }
-    return GlassSprings.towards(GlassSprings.menu, at, forward ? 1 : 0, speed);
+    return Unhurried(GlassSprings.towards(GlassSprings.menu, at, forward ? 1 : 0, speed));
   }
 
   @override
   void dispose() {
     if (_last == this) _last = null;
+    if (!_gone.isCompleted) _gone.complete();
     _replaced.dispose();
     super.dispose();
   }

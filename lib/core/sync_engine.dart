@@ -51,8 +51,12 @@ class SyncEngine {
     do {
       _again = false;
       await pull();
-      store.folders.settle();
+      store
+        ..followTrash()
+        ..clearTrash(connected: true)
+        ..folders.settle();
       await push();
+      store.clearTrash(connected: true);
     } while (_again);
   }
 
@@ -96,7 +100,7 @@ class SyncEngine {
     final files = await remote.listAll();
     await _take([for (final f in files) RemoteChange(f.id, f)]);
     final present = {for (final f in files) f.id};
-    for (final d in store.docs()) {
+    for (final d in store.allDocs()) {
       if (d.uploaded && d.state != DocState.gone && !present.contains(d.remoteId)) store.markRemoteGone(d.id);
     }
     _folders.listed(present);
@@ -200,7 +204,7 @@ class SyncEngine {
   Future<void> push() async {
     await _folders.push();
     // Notes first: they are tiny, and must not wait behind a 50 MB book.
-    final docs = store.docs().where((d) => d.state != DocState.gone).toList();
+    final docs = store.allDocs().where((d) => d.state != DocState.gone).toList();
     // A new version of the app tells the other devices once what it reads, even if nothing is written here.
     final tell = _said
         ? null
@@ -256,10 +260,19 @@ class SyncEngine {
     d = store.doc(docId)!;
     bool mine(String key) => store.rec(docId, key)?.author == store.device;
     final name = mine(Meta.title) && store.title(d) != d.remoteName ? store.title(d) : null;
-    final trashed = mine(Meta.trashed) && store.isTrashed(d) != d.remoteTrashed ? store.isTrashed(d) : null;
+    // In the Trash of this app its file stays where it is. That of Drive is for what was deleted from there.
+    final trashed = d.deleted
+        ? (mine(Meta.deleted) && !d.remoteTrashed ? true : null)
+        : mine(Meta.trashed) && store.belongsBack(d)
+        ? false
+        : null;
     if (name != null || trashed != null) {
       final f = await remote.setMeta(d.remoteId!, name: name, trashed: trashed);
-      store.atomically(() => store.applyRemotePdf(f));
+      store.atomically(() {
+        store
+          ..applyRemotePdf(f)
+          ..followTrash(only: docId);
+      });
     }
   }
 

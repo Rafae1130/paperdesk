@@ -8,9 +8,11 @@ import 'package:pdfrx/pdfrx.dart';
 import 'app_services.dart';
 import 'platform/already_open.dart';
 import 'platform/keyboard.dart';
+import 'platform/new_version.dart';
 import 'platform/wheel.dart';
 import 'platform/platform.dart' show showGround;
 import 'ui/glass/later_theme.dart';
+import 'ui/glass/rehearsal.dart';
 import 'ui/glass/themes.dart';
 import 'ui/library_screen.dart';
 import 'ui/web_pages.dart' show watchHover;
@@ -53,7 +55,10 @@ class PaperdeskApp extends StatefulWidget {
 
 class _PaperdeskAppState extends State<PaperdeskApp> {
   late final _life = AppLifecycleListener(
-    onResume: widget.app.sync.now,
+    onResume: () {
+      widget.app.sync.now();
+      askForNewVersion();
+    },
     onShow: widget.app.live.woken,
     onHide: () {
       widget.app.sync.now(); // a tablet soon stops an app that is not in front
@@ -98,6 +103,7 @@ class _PaperdeskAppState extends State<PaperdeskApp> {
     super.initState();
     FocusManager.instance.addEarlyKeyEventHandler(_closeHints);
     _life; // starts listening
+    watchForNewVersion();
     _showGround();
   }
 
@@ -121,7 +127,10 @@ class _PaperdeskAppState extends State<PaperdeskApp> {
         theme: AppTheme.of(_theme.value).look.theme,
         themeAnimationDuration: Duration.zero,
         navigatorObservers: [_keyboard],
-        builder: (context, screen) => ThemeChoice(value: _theme, child: screen!),
+        builder: (context, screen) => ThemeChoice(
+          value: _theme,
+          child: Rehearsal(child: screen!),
+        ),
         home: home,
       ),
       child: LaterTheme(

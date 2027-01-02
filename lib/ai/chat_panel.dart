@@ -27,6 +27,7 @@ import 'gpt_sign_in.dart';
 import 'paper.dart';
 import 'part_choices.dart';
 import 'quotes.dart';
+import 'voice_bar.dart';
 
 /// What the reader and the panel tell each other.
 class ChatDesk extends ChangeNotifier {
@@ -144,8 +145,29 @@ class ChatDesk extends ChangeNotifier {
     );
   }
 
+  /// Sends a question, with the parts that were chosen for it. Throws if nothing may be sent.
+  Future<void> ask(OpenPaper paper, String text, {bool spoken = false}) {
+    final answer = chats.ask(
+      paper,
+      chat,
+      text: text,
+      parts: [for (final p in parts) p is Figure && paper.isWhole(p) ? Figure(p.page, p.box, whole: true) : p],
+      whole: whole,
+      by: ai,
+      spoken: spoken,
+    );
+    // Saved in the chat now, so the field can be emptied.
+    update(() {
+      if (!spoken) field.clear();
+      parts = [];
+    });
+    keep();
+    return answer;
+  }
+
   @override
   void dispose() {
+    chats.voice.left(this);
     if (_keeper != null) keep();
     _life.dispose();
     field.dispose();
@@ -206,7 +228,7 @@ class _ChatPanelState extends State<ChatPanel> {
   final _scroll = ScrollController();
   final _search = TextEditingController();
   final _turnKeys = <String, GlobalKey>{};
-  late final Listenable _news = Listenable.merge([_chats, _desk]);
+  late final Listenable _news = Listenable.merge([_chats, _desk, _chats.voice]);
 
   /// The part of an answer that is selected, by the answer's number.
   final _selected = <String, String>{};
@@ -325,21 +347,20 @@ class _ChatPanelState extends State<ChatPanel> {
     final ai = d.ai;
     if (!ai.signedIn) return _signInFirst(_send);
     try {
-      final parts = [for (final p in d.parts) p is Figure && paper.isWhole(p) ? Figure(p.page, p.box, whole: true) : p];
-      final answer = _chats.ask(paper, d.chat, text: text, parts: parts, whole: d.whole, by: ai);
-      // Saved in the chat now, so the field can be emptied.
-      d
-        ..update(() {
-          d.field.clear();
-          d.parts = [];
-        })
-        ..keep();
+      final answer = d.ask(paper, text);
       _atEnd = true;
       _follow();
       await answer;
     } on AiProblem catch (e) {
       if (mounted) _say(e.message);
     }
+  }
+
+  void _voice(Ai ai, OpenPaper paper) {
+    // The button must be pressed once more then: only a press opens the microphone.
+    if (!ai.signedIn) return _signInFirst(() {});
+    _atEnd = true;
+    _chats.voice.start(_desk, paper);
   }
 
   void _retry(Question q, Ai ai) {
@@ -561,7 +582,9 @@ class _ChatPanelState extends State<ChatPanel> {
           icon: const Icon(Icons.schedule),
         ),
         IconButton(tooltip: 'New chat', onPressed: _desk.begin, icon: const Icon(Icons.add)),
-        IconButton(tooltip: 'Close the chat', onPressed: widget.onClose, icon: const Icon(Icons.close)),
+        _chats.voice.on(_desk)
+            ? IconButton(tooltip: 'Make the chat small', onPressed: widget.onClose, icon: const Icon(Icons.remove))
+            : IconButton(tooltip: 'Close the chat', onPressed: widget.onClose, icon: const Icon(Icons.close)),
         const SizedBox(width: 4),
       ],
     ),
@@ -1122,6 +1145,7 @@ class _ChatPanelState extends State<ChatPanel> {
       );
     }
     if (paper == null) return const SizedBox(height: 8);
+    if (_chats.voice.on(d)) return VoiceBar(voice: _chats.voice, onSmall: widget.onClose);
     final untold = _folder?.untold(d.now?.turns ?? const []) ?? false;
     // What is left beside a question of one line and all the buttons.
     final spare = room - 210, parts = d.parts.isEmpty ? 0.0 : (spare * 0.6).clamp(44.0, 130.0);
@@ -1188,6 +1212,18 @@ class _ChatPanelState extends State<ChatPanel> {
                           ),
                         ),
                       ),
+                      if (coming == null && _chats.voice.offered) ...[
+                        const SizedBox(width: 6),
+                        SizedBox.square(
+                          dimension: 40,
+                          child: IconButton(
+                            tooltip: 'Talk instead of writing',
+                            padding: EdgeInsets.zero,
+                            onPressed: () => _pressed(() => _voice(ai, paper)),
+                            icon: const Icon(Icons.mic_none_rounded),
+                          ),
+                        ),
+                      ],
                       const SizedBox(width: 6),
                       if (coming != null)
                         _SendButton('Stop the answer', Icons.stop_rounded, () => _pressed(() => _chats.stop(d.chat)))

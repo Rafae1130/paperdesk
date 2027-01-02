@@ -10,6 +10,7 @@ import '../core/store.dart';
 import 'field_rim.dart';
 import 'glass/glass.dart';
 import 'glass/glass_menu.dart';
+import 'message.dart';
 
 // The folders in the library: the tree, what can be done with a folder, and the questions that are asked for it.
 
@@ -84,11 +85,11 @@ class FolderMenu extends StatelessWidget {
 
   PopupMenuItem<VoidCallback> _privacy() {
     final privacy = AiPrivacy(store), by = privacy.closedAbove(folder), here = by == null || by.id == folder.id;
-    return CheckedPopupMenuItem(
-      checked: by != null,
+    return tickedMenuItem(
+      ticked: by != null,
       enabled: here,
       value: () => privacy.setFolder(folder, by == null),
-      child: Text(here ? 'Never send to an AI' : 'Never send to an AI (set for "${by.name}")'),
+      name: here ? 'Never send to an AI' : 'Never send to an AI (set for "${by.name}")',
     );
   }
 
@@ -111,17 +112,20 @@ class FolderMenu extends StatelessWidget {
   Future<void> _delete(BuildContext context) async {
     final it = store.folders.tree[folder.id];
     if (it == null) return;
-    final papers = [
+    final tree = store.folders.tree;
+    final within = [
       for (final d in store.docs())
-        if (store.folders.tree.of(d.id)?.id == it.id && !store.isTrashed(d)) d,
-    ].length;
+        if ((tree.of(d.id)?.isIn(it) ?? false) && !store.isTrashed(d)) d,
+    ];
+    final papers = within.where((d) => tree.of(d.id)?.id == it.id).length;
     String many(int n, String what) => '$n $what${n == 1 ? '' : 's'}';
     final inside = [
       if (papers > 0) many(papers, 'paper'),
       if (it.children.isNotEmpty) many(it.children.length, 'subfolder'),
     ].join(' and ');
     final one = papers + it.children.length == 1;
-    final sure = await showDialog<bool>(
+    // True: with all the papers in it and in its subfolders.
+    final withPapers = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text('Delete folder “${it.name}”?'),
@@ -135,13 +139,31 @@ class FolderMenu extends StatelessWidget {
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Delete folder')),
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          if (within.isNotEmpty)
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text('Delete with ${within.length == 1 ? 'its paper' : 'papers'}'),
+            ),
+          FilledButton(onPressed: () => Navigator.pop(context, false), child: const Text('Delete folder')),
         ],
       ),
     );
-    if (sure != true) return;
-    store.folders.delete(it.id);
+    if (withPapers == null) return;
+    if (withPapers) {
+      store.atomically(() {
+        for (final d in within) {
+          store.setMeta(d.id, Meta.trashed, true);
+        }
+        store.folders.deleteAll(it.id);
+      });
+      if (context.mounted) {
+        final what = within.length == 1 ? 'Its paper is' : 'Its ${within.length} papers are';
+        ScaffoldMessenger.of(context).say('$what in the Trash for ${Store.trashDays} days');
+      }
+    } else {
+      store.folders.delete(it.id);
+    }
     onOpen(it.parent?.id);
   }
 }

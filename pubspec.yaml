@@ -18,8 +18,10 @@ dependencies:
   material_ui: ^1.14.0
   path: ^1.9.1
   path_provider: ^2.1.7
+  onnxruntime_v2: 1.23.2+2 # only for its libraries, see lib/ai/voice/onnx.dart
   pdfium_dart: ^0.4.6
-  pdfrx: ^3.9.2
+  pdfrx:
+    path: packages/pdfrx
   sqlite3: ^3.9.5
   url_launcher: ^6.3.3
   web: ^1.1.1

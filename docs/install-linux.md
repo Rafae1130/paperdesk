@@ -51,7 +51,15 @@ END
 
 Paperdesk is now in your application menu. You can also start it with `~/.local/opt/paperdesk/paperdesk`.
 
-## 4. Sync
+## 4. Talking with the chat (optional)
+
+The voice chat uses the recorder and the voice of your system. Most desktops have them already; if not:
+
+```bash
+sudo apt install pulseaudio-utils speech-dispatcher
+```
+
+## 5. Sync
 
 Follow [Connecting Google Drive](google-drive.md) and make a client of the type **Desktop app**.
 

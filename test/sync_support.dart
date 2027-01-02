@@ -62,10 +62,11 @@ class Device {
 
   /// Everything a user would see, by cloud ID.
   Map<String, Object?> visible() => {
-    for (final d in store.docs())
+    for (final d in store.allDocs())
       d.remoteId!: {
         'title': store.title(d),
         'trashed': store.isTrashed(d),
+        'deleted': d.deleted,
         for (final r in store.recs(d.id)) r.id: '${r.clock} ${r.data}',
       },
   };
@@ -73,7 +74,9 @@ class Device {
 
 /// Three devices edit at random while going offline, losing requests and crashing. Afterwards all must
 /// show the same thing, and it must be the newest version of every record anyone ever wrote.
-Future<void> randomDay(int seed) async {
+///
+/// [byHand]: meanwhile the user puts files into Drive's own Trash there, and takes them out.
+Future<void> randomDay(int seed, {bool byHand = false}) async {
   final rnd = Random(seed);
   final cloud = FakeCloud();
   final devices = [
@@ -90,7 +93,7 @@ Future<void> randomDay(int seed) async {
     final d = devices[rnd.nextInt(3)];
     final docs = d.store.docs();
     final doc = docs.isEmpty ? null : docs[rnd.nextInt(docs.length)].id;
-    switch (rnd.nextInt(12)) {
+    switch (rnd.nextInt(byHand ? 14 : 13)) {
       case 0 when docs.length < 5:
         d.add('s$seed-$step.pdf');
       case 1 || 2 || 3 || 4 when doc != null:
@@ -99,6 +102,11 @@ Future<void> randomDay(int seed) async {
         write(d, doc, Meta.title, {'v': 'renamed $step'});
       case 6 when doc != null:
         write(d, doc, Meta.trashed, {'v': rnd.nextBool()});
+      case 12 when doc != null && d.store.isTrashed(d.store.doc(doc)!):
+        write(d, doc, Meta.deleted, {'v': true});
+      case 13 when cloud.pdfs.isNotEmpty:
+        final id = cloud.pdfs[rnd.nextInt(cloud.pdfs.length)];
+        cloud.trash(id, !cloud.trashedOf(id));
       case 7:
         d.remote.online = !d.remote.online;
       case 8:
@@ -142,15 +150,20 @@ Future<void> randomDay(int seed) async {
   expect(devices[2].visible(), seen, reason: reason);
   expect(seen.length, cloud.count(RemoteKind.pdf), reason: reason);
   for (final MapEntry(key: (remoteId, recId), value: r) in expected.entries) {
+    if (byHand && recId == Meta.trashed) continue; // the app has written that too
     expect((seen[remoteId]! as Map)[recId], '${r.clock} ${r.data}', reason: reason);
   }
   for (final d in devices) {
-    expect(d.store.docs().where((x) => x.pending), isEmpty, reason: reason);
+    expect(d.store.allDocs().where((x) => x.pending), isEmpty, reason: reason);
     expect(d.problems, isEmpty, reason: reason);
   }
-  for (final d in devices.first.store.docs()) {
+  for (final d in devices.first.store.allDocs()) {
     expect(cloud.nameOf(d.remoteId!), devices.first.store.title(d), reason: reason);
-    expect(cloud.trashedOf(d.remoteId!), devices.first.store.isTrashed(d), reason: reason);
+    final there = cloud.trashedOf(d.remoteId!);
+    // In the Trash of the app the file stays where it is, if the user did not move it.
+    if (!byHand || d.deleted || !devices.first.store.isTrashed(d)) {
+      expect(there, d.deleted, reason: '$reason ${d.fileName}');
+    }
   }
   for (final d in devices) {
     d.store.close();
