@@ -31,6 +31,14 @@ class PaperRoute extends PageRouteBuilder<void> {
   final String docId;
   final bool less;
 
+  /// The one that [context] is in. Who asks the library's own way (`ModalRoute.of`) is built anew for every menu that opens or closes over
+  /// the paper: that was the whole screen of it, and the menu waited.
+  static PaperRoute? of(BuildContext context) => context.getInheritedWidgetOfExactType<_InPaper>()?.route;
+
+  @override
+  Widget buildPage(BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation) =>
+      _InPaper(route: this, child: super.buildPage(context, animation, secondaryAnimation));
+
   /// In the web version: the pages leave the app and go into the place by themselves, once the library is there again. False if there are
   /// none yet.
   bool Function(Rect Function() to)? fly;
@@ -53,6 +61,14 @@ class PaperRoute extends PageRouteBuilder<void> {
   @override
   Widget buildTransitions(BuildContext context, Animation<double> animation, Animation<double> _, Widget child) =>
       kIsWeb ? FadeTransition(opacity: animation, child: child) : _IntoRow(animation, docId, child: child);
+}
+
+class _InPaper extends InheritedWidget {
+  const _InPaper({required this.route, required super.child});
+  final PaperRoute route;
+
+  @override
+  bool updateShouldNotify(_InPaper old) => route != old.route;
 }
 
 class _IntoRow extends StatefulWidget {

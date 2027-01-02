@@ -15,6 +15,9 @@ abstract class Wire {
   /// Once, when the line is gone or could not be made; not after [close].
   void Function()? onClosed;
 
+  /// Nothing comes from the other side any more, or something does again. It may be asleep for a moment.
+  void Function(bool quiet)? onQuiet;
+
   Future<String> offer();
   Future<String> answer(String offer);
   Future<void> accept(String answer);
@@ -55,10 +58,11 @@ class RtcWire extends Wire {
         case RTCIceConnectionState.RTCIceConnectionStateFailed || RTCIceConnectionState.RTCIceConnectionStateClosed:
           _end();
         case RTCIceConnectionState.RTCIceConnectionStateDisconnected:
-          // The Wi-Fi may only have skipped a beat.
-          _lost = Timer(const Duration(seconds: 4), _end);
+          // The Wi-Fi may only have skipped a beat, or the other device sleeps: one that is back soon takes all that was sent meanwhile.
+          _lost = Timer(const Duration(seconds: 40), _end);
         default:
       }
+      if (!_closed) onQuiet?.call(s == RTCIceConnectionState.RTCIceConnectionStateDisconnected);
     };
     return pc;
   }

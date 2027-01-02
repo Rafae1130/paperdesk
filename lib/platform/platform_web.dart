@@ -4,11 +4,13 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:file_selector/file_selector.dart' show XFile;
-import 'package:flutter/widgets.dart' show Color, EditableTextState, FocusManager;
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
+import 'package:flutter/widgets.dart' show Color;
 import 'package:sqlite3/wasm.dart';
 import 'package:web/web.dart' as web;
 
 import 'already_open.dart';
+import 'keyboard.dart';
 
 /// What the user's other devices call this one. A browser does not tell the name its owner gave it.
 String deviceName() {
@@ -45,6 +47,7 @@ Future<({CommonDatabase db, String root})> openLibrary(String? dataDir) async {
   web.window.navigator.locks.request('paperdesk', web.LockOptions(ifAvailable: true), hold.toJS);
   if (!await locked.future) throw const AlreadyOpen();
   _followWidth();
+  _followPush();
   // Asks the browser not to clear this app's storage when space runs low. It may refuse.
   await web.window.navigator.storage.persist().toDart;
   final sqlite = await WasmSqlite3.loadFromUrl(Uri.parse('sqlite3.wasm'));
@@ -60,16 +63,50 @@ void _followWidth() {
   void changed(web.Event _) {
     final wider = page.clientWidth != width, higher = page.clientHeight != height;
     (width, height) = (page.clientWidth, page.clientHeight);
-    if (!wider || higher) return; // both: the iPad was turned, which Flutter sees
-    final field = FocusManager.instance.primaryFocus;
-    if (field?.context?.findAncestorStateOfType<EditableTextState>() == null) return;
-    field!.unfocus();
+    if (!wider || higher || !leaveField()) return; // both: the iPad was turned, which Flutter sees
     Timer(const Duration(milliseconds: 300), () {
       (web.window.visualViewport ?? web.window).dispatchEvent(web.Event('resize'));
     });
   }
 
   web.window.addEventListener('resize', changed.toJS);
+}
+
+/// When the keyboard comes, Safari on an iPad pushes the page up to where the text field was, and Flutter moves the field up as well: what
+/// was typed was out of sight. So the app goes down by as much as the page was pushed up, until the keyboard is gone. Not for the browser's
+/// own fields: askForWords looks after itself, and PasteField does not move, so that the push is right for it.
+void _followPush() {
+  final view = web.window.visualViewport, page = web.document.documentElement!;
+  if (view == null || defaultTargetPlatform != TargetPlatform.iOS) return;
+  var follows = false, down = 0.0;
+  void look() {
+    final field = web.document.activeElement, gone = view.height > page.clientHeight - 30; // the keyboard
+    final writes = field?.matches('input, textarea') ?? false;
+    // The second one is where Flutter has them for a screen reader.
+    final ours = writes && field!.closest('flt-text-editing-host, flt-semantics-host') != null;
+    final other = writes && !ours || web.document.querySelector('.paper-write-back:not(.gone)') != null;
+    follows = !other && (ours || follows && !gone);
+    final to = follows ? view.offsetTop : 0.0;
+    if (to != down) {
+      down = to;
+      // Not by a transform: with a screen reader Flutter reckons with this only.
+      (web.document.querySelector('flutter-view') as web.HTMLElement?)?.style.top = '${to}px';
+    }
+    if (!ours && !other && gone && (view.offsetTop > 0 || web.window.scrollY > 0)) web.window.scrollTo(0.toJS, 0);
+  }
+
+  final moved = ((web.Event _) => look()).toJS;
+  view
+    ..addEventListener('resize', moved)
+    ..addEventListener('scroll', moved);
+  // In case Safari does not tell when the page has come to rest.
+  final field = ((web.Event _) {
+    look();
+    Timer(const Duration(milliseconds: 600), look);
+  }).toJS;
+  web.document
+    ..addEventListener('focusin', field)
+    ..addEventListener('focusout', field);
 }
 
 Future<web.Cache> _pdfs() => web.window.caches.open('pdfs').toDart;
@@ -156,6 +193,8 @@ Future<Uint8List> inflate(Uint8List packed) async {
   return out.takeBytes();
 }
 
+int? _schemeLater;
+
 /// Gives the web page around the app the colour of its upper edge; an iPad draws its status bar to match. Kept for the next start, when the
 /// page is there before the app is (see index.html).
 void showGround(Color colour, {required bool dark}) {
@@ -163,7 +202,13 @@ void showGround(Color colour, {required bool dark}) {
   page.documentElement?.setAttribute('style', 'background: $css');
   page.body?.style.background = css;
   page.querySelector('meta[name=theme-color]')?.setAttribute('content', css);
-  page.querySelector('meta[name=color-scheme]')?.setAttribute('content', dark ? 'dark' : 'light');
+  // This makes the browser look at every element again, all words of the pages too, and only what it draws by itself changes by it. So
+  // not if it stays, and otherwise after the app has changed.
+  if (_schemeLater case final t?) web.window.clearTimeout(t);
+  final scheme = page.querySelector('meta[name=color-scheme]'), to = dark ? 'dark' : 'light';
+  _schemeLater = scheme == null || scheme.getAttribute('content') == to
+      ? null
+      : web.window.setTimeout((() => scheme.setAttribute('content', to)).toJS, 700.toJS);
   try {
     web.window.localStorage.setItem('ground', '$css ${dark ? 'dark' : 'light'}');
   } catch (_) {

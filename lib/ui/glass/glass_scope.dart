@@ -18,11 +18,16 @@ class PageMotion {
   double? _last;
   double _sum = 0;
 
+  /// The bar at the edge of the pages is being dragged. Each small movement of it goes over many pages, up and down, and the tools would
+  /// come and go all the time: so they stay as they are.
+  bool dragged = false;
+
   /// [top] is how far the page is scrolled now, in pixels of the screen.
   void scrolled(double top) {
     moved();
     final by = top - (_last ?? top); // the first time it is the page where reading goes on
     _last = top;
+    if (dragged) return;
     _sum = by.sign == _sum.sign ? _sum + by : by;
     if (top < 30) {
       small.value = false;

@@ -127,16 +127,18 @@ web.SVGElement _rect(Rect r, [Map<String, Object> attributes = const {}]) =>
 /// The marks of one page, over its picture. The browser keeps the drawing and moves it together with the page.
 class MarksView {
   MarksView(this.map, this._colours) {
-    element = _el('svg', {
-      'viewBox': '0 0 ${map.size.width} ${map.size.height}',
-      'preserveAspectRatio': 'none',
-      'style': 'position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none',
-    });
+    element = _sheet();
     element
       ..append(_hits)
       ..append(_marks)
       ..append(_now);
   }
+
+  web.SVGElement _sheet([String style = '']) => _el('svg', {
+    'viewBox': '0 0 ${map.size.width} ${map.size.height}',
+    'preserveAspectRatio': 'none',
+    'style': 'position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none$style',
+  });
 
   /// At one pixel per point.
   final PageMap map;
@@ -156,6 +158,22 @@ class MarksView {
     _marks.textContent = '';
     _shown.clear();
     _done = null;
+    _drawComing();
+  }
+
+  /// The same with what is there only in other colours, at once. Nothing is drawn anew for it.
+  void recolour(PageColours c) {
+    _colours = c;
+    for (final (:mark, :element) in _shown.values) {
+      if (mark is Note) continue;
+      final to = _paint('x', c.shown(mark.color))['x']! as String;
+      for (final e in [element, for (var k = element.firstElementChild; k != null; k = k.nextElementSibling) k]) {
+        for (final what in const ['fill', 'stroke']) {
+          if (e.getAttribute(what) case final was? when was != 'none' && was != to) e.setAttribute(what, to);
+        }
+      }
+    }
+    _drawComing();
   }
 
   /// Brings the drawing in line with [marks]. False if [enough] said stop before the end; call it again then.
@@ -177,9 +195,7 @@ class MarksView {
         if (old.element == at) at = at!.nextElementSibling;
         old.element.remove();
       }
-      final e = drawMark(map, a, _colours);
-      _shown[a.id] = (mark: a, element: e);
-      _marks.insertBefore(e, at);
+      _marks.insertBefore(_draw(a), at);
     }
     if (_shown.length > marks.length) {
       final here = {for (final a in marks) a.id};
@@ -193,16 +209,63 @@ class MarksView {
     return true;
   }
 
+  web.SVGElement _draw(Annotation a) {
+    final e = drawMark(map, a, _colours);
+    if (_gone.contains(a.id)) _setGone(e, true);
+    _shown[a.id] = (mark: a, element: e);
+    return e;
+  }
+
   /// A new mark, shown before it is saved.
   void ahead(Annotation a) {
-    final e = drawMark(map, a, _colours);
-    _shown[a.id] = (mark: a, element: e);
-    _marks.append(e);
+    _marks.append(_draw(a));
     _done = null;
   }
 
   void hide(String id, bool hidden) {
     if (_shown[id] case final s?) s.element.setAttribute('visibility', hidden ? 'hidden' : 'visible');
+  }
+
+  // What is being drawn on the user's other devices
+
+  /// On a sheet of its own above the marks, and only for as long as there is something: so the browser need not draw a page full of
+  /// handwriting anew for every step of a line.
+  web.SVGElement? _over;
+  List<Annotation> _coming = const [];
+  Set<String> _gone = const {};
+
+  /// Whether one of them is over when [now] are left.
+  bool losesComing(List<Annotation> now) => _coming.length > now.length;
+
+  /// Shows [marks], and not those that an eraser has touched and are as good as [gone].
+  void showComing(List<Annotation> marks, Set<String> gone) {
+    if (!identical(gone, _gone)) {
+      for (final id in {..._gone, ...gone}) {
+        if (_shown[id] case final s?) _setGone(s.element, gone.contains(id));
+      }
+      _gone = gone;
+    }
+    if (identical(marks, _coming)) return;
+    _coming = marks;
+    _drawComing();
+  }
+
+  // Not by its visibility, which is for the eraser here.
+  static void _setGone(web.SVGElement e, bool gone) =>
+      gone ? e.setAttribute('display', 'none') : e.removeAttribute('display');
+
+  void _drawComing() {
+    if (_coming.isEmpty) {
+      _over?.remove();
+      _over = null;
+      return;
+    }
+    final over = _over ??= _sheet('; will-change: transform');
+    over.textContent = '';
+    for (final a in _coming) {
+      over.append(drawMark(map, a, _colours));
+    }
+    if (over.parentNode == null) element.after(over);
   }
 
   void clearNow() => _now.textContent = '';

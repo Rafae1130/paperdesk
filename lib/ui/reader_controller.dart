@@ -8,6 +8,8 @@ import '../core/annotation.dart';
 import '../core/records.dart';
 import '../core/store.dart';
 import '../core/timings.dart';
+import '../live/drawn_now.dart';
+import '../live/live_papers.dart';
 import 'page_map.dart';
 import 'page_text.dart';
 
@@ -26,6 +28,9 @@ extension HowToolsWork on Tool {
   /// For a question, and by a finger too, even where a pen is in use.
   bool get asks => this == Tool.askWords || this == Tool.askFigure;
 
+  /// Has colours to choose from.
+  bool get coloured => this == Tool.highlight || this == Tool.pen || this == Tool.text;
+
   /// Marks from one place to another.
   bool get marksAlong => this == Tool.highlight || asks;
 }
@@ -41,13 +46,17 @@ class _Edit {
 
 /// The open paper: its marks, the active tool and undo. Every change is saved as it is made.
 class ReaderController extends ChangeNotifier {
-  ReaderController(this.store, this.docId) {
+  /// With [live] the user's other devices see here what is being drawn there, and the other way round.
+  ReaderController(this.store, this.docId, {LivePapers? live}) : telling = DrawnHere(live, docId) {
     Timings.busy('arranging the marks', _readAll);
-    _sub = store.changes.where((id) => id == docId).listen((_) {
-      if (store.revision(docId) == _seen) return; // an edit made here, or only news about the file
-      Timings.busy('arranging the marks', _catchUp);
-      notifyListeners();
-    });
+    _sub = store.changes.where((id) => id == docId).listen((_) => _look());
+    _news = live?.drawn.listen(_drawnThere);
+  }
+
+  void _look() {
+    if (store.revision(docId) == _seen) return; // an edit made here, or only news about the file
+    Timings.busy('arranging the marks', _catchUp);
+    notifyListeners();
   }
 
   static const highlightColours = [0x66FFD600, 0x6600E676, 0x6640C4FF, 0x66FF80AB, 0x66FF9100];
@@ -56,6 +65,24 @@ class ReaderController extends ChangeNotifier {
   final Store store;
   final String docId;
   late final StreamSubscription<String> _sub;
+  late final StreamSubscription<DrawnNews>? _news;
+
+  /// For what is being drawn here right now, and there. The screen listens to [coming] by itself: it changes many times a second.
+  final DrawnHere telling;
+  final coming = DrawnThere();
+
+  void _drawnThere(DrawnNews n) {
+    final what = n.what;
+    if (what == null) return coming.dropAllOf(n.device);
+    if (n.docId != docId) return;
+    _look(); // what was written there before
+    if (_known.containsKey(what['id'])) return;
+    try {
+      Timings.busy('a stroke of another device', () => coming.take(n.device, what));
+    } catch (e) {
+      debugPrint('Cannot show what is being drawn: $e'); // a later version
+    }
+  }
 
   /// From bottom to top; a tap takes the topmost.
   final _byPage = <int, List<Annotation>>{};
@@ -142,6 +169,7 @@ class ReaderController extends ChangeNotifier {
       final r = store.rec(docId, id);
       if (r != null) _show(r, r.deleted ? null : _load(r));
     }
+    coming.drop(ids); // in the same step, so that none is missing for a moment or seen twice
     // Another device may have deleted it.
     if (_selectedId != null && selected == null) _selectedId = null;
   }
@@ -178,6 +206,16 @@ class ReaderController extends ChangeNotifier {
     _tool = t;
     _selectedId = null;
     notifyListeners();
+  }
+
+  /// Whether the bar with the colours of the tool in use is put away, into the button of the tool.
+  bool get folded => _folded && _tool.coloured;
+  bool _folded = false;
+
+  /// For the button of a tool. Once more on the one in use, it puts that bar away or brings it back; any other tool begins with its bar.
+  void press(Tool t) {
+    _folded = t == _tool && selected == null && !_folded;
+    tool = t;
   }
 
   // For a question: a part of the page is marked once, then the tool from before is back
@@ -352,14 +390,21 @@ class ReaderController extends ChangeNotifier {
         });
   }
 
-  void highlight(int page, List<Box> lines, String text, {int? colour}) {
+  void highlight(int page, List<Box> lines, String text, {int? colour, String? id}) {
     if (lines.isEmpty) return;
-    add(Highlight(id: Store.newId(), page: page, color: colour ?? highlightColour, lines: lines, text: text));
+    add(Highlight(id: id ?? Store.newId(), page: page, color: colour ?? highlightColour, lines: lines, text: text));
   }
 
   /// Marks what lies between two places on a page, as [map] shows it now. The page's text may still be on its way, and the paper may
-  /// be closed before it comes: the highlight is saved all the same.
-  Future<void> highlightAlong(PdfPage page, PageMap map, Offset from, Offset to, {required int colour}) {
+  /// be closed before it comes: the highlight is saved all the same, under this [id].
+  Future<void> highlightAlong(
+    PdfPage page,
+    PageMap map,
+    Offset from,
+    Offset to, {
+    required int colour,
+    required String id,
+  }) {
     Future<void> work() async {
       PageText? text;
       try {
@@ -368,7 +413,8 @@ class ReaderController extends ChangeNotifier {
         // A page whose text cannot be read is marked by area instead.
       }
       final m = map.marked(text, from, to);
-      if (m != null) highlight(page.pageNumber, m.lines, m.text, colour: colour);
+      if (m == null || m.lines.isEmpty) return telling.off(id);
+      highlight(page.pageNumber, m.lines, m.text, colour: colour, id: id);
     }
 
     final job = work();
@@ -387,6 +433,9 @@ class ReaderController extends ChangeNotifier {
   void dispose() {
     _closed = true;
     _sub.cancel();
+    _news?.cancel();
+    telling.close();
+    coming.dispose();
     super.dispose();
   }
 }

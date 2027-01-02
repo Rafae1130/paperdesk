@@ -5,7 +5,9 @@ import 'package:material_ui/material_ui.dart' show Color, ColorScheme, Colors, E
 import 'package:web/web.dart' as web;
 
 import '../glass/glass_look.dart';
+import '../glass/spring.dart';
 import '../glass/web/glass_element.dart' show asGlass;
+import '../glass/web/page_tools.dart' show PageSpring;
 import '../glass/web/springy_element.dart';
 import '../page_colours.dart';
 import '../pages_control.dart';
@@ -43,11 +45,45 @@ class OptionsBar {
   final _colours = <web.HTMLElement>[], _ticks = <web.HTMLElement>[];
   web.HTMLElement? _slider, _value, _hint;
 
-  /// [room] is what the device needs for itself at the edges of the screen.
-  void show(BarOptions? o, ColorScheme c, EdgeInsets room, GlassLook look) {
+  /// On its way into the button of its tool, or out of it.
+  late final _spring = PageSpring(_draw);
+
+  void _draw(double p) {
+    final now = foldedBar(p);
+    element.style
+      ..display = now.opacity > 0.01 ? 'flex' : 'none'
+      ..transform = p == 0 ? '' : 'scale(${now.scale})'
+      ..setProperty('--shown', '${now.opacity}');
+  }
+
+  /// It goes into the middle of [button]. Only while it rests: measured on the way, its place would be that of the smaller picture.
+  void _aim(web.HTMLElement button) {
+    final style = element.style, display = style.display;
+    style
+      ..display = 'flex'
+      ..transform = '';
+    final me = element.getBoundingClientRect(), to = button.getBoundingClientRect();
+    style
+      ..transformOrigin = '${to.x + to.width / 2 - me.x}px ${to.y + to.height / 2 - me.y}px'
+      ..display = display;
+  }
+
+  void close() => _spring.stop();
+
+  /// [room] is what the device needs for itself at the edges of the screen; [button] is that of the tool in use.
+  void show(
+    BarOptions? o,
+    ColorScheme c,
+    EdgeInsets room,
+    GlassLook look, {
+    required web.HTMLElement? button,
+    required bool less,
+  }) {
+    final was = _now?.folded;
     _now = o;
     final style = element.style;
     if (o == null) {
+      _spring.stop();
       style.display = 'none';
       return;
     }
@@ -88,7 +124,13 @@ class OptionsBar {
       ..right = '${16 + room.right}px'
       ..top = o.atTop ? '${16 + room.top}px' : 'auto'
       ..bottom = o.atTop ? 'auto' : '${aboveTools + room.bottom}px'
-      ..display = 'flex';
+      ..pointerEvents = o.folded ?? false ? 'none' : ''; // not "auto": under a menu none of the pages takes touches
+    final goal = o.folded ?? false ? 1.0 : 0.0;
+    // Only a press on the tool moves it: the bar of a mark is there at once.
+    if (was == null || o.folded == null || less) return _spring.jump(goal);
+    if (was == o.folded) return;
+    if (_spring.rests && button != null) _aim(button);
+    _spring.to(goal, GlassSprings.menu);
   }
 
   web.HTMLElement _add(String className, [web.HTMLElement? to]) {
@@ -184,6 +226,7 @@ final _css =
   translate: calc(var(--beside, 0px) / -2); transition: var(--aside); height: 50px; margin: 0 auto; padding: 0 12px;
   align-items: center; font: 500 14.5px/20px Arial, Helvetica, sans-serif;
   touch-action: none; cursor: default; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none }
+.paper-bar > * { opacity: var(--shown, 1) }
 .paper-colour { position: relative; flex: none; width: 38px; height: 48px; display: flex; align-items: center; justify-content: center; cursor: pointer }
 /* The one in use is larger, has a tick and a ring at a distance. */
 .paper-colour::before { content: ''; width: 20px; height: 20px; border-radius: 50%; background: var(--colour);

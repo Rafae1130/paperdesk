@@ -201,6 +201,7 @@ class _SpringyState extends State<Springy> with SingleTickerProviderStateMixin {
 
 /// Buttons without a ground of their own.
 ButtonStyle springyButton(GlassLook look) => ButtonStyle(
+  animationDuration: Duration.zero, // its colours change with the rest of a theme
   splashFactory: NoSplash.splashFactory,
   overlayColor: _SpringyState._quiet,
   backgroundBuilder: (_, states, child) =>

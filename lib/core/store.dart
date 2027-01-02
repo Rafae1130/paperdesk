@@ -487,12 +487,16 @@ class Store {
       ]))
         r['id'] as String: r['clock'] as String,
     };
-    if (mine.isEmpty) return;
-    for (final r in recs) {
-      if (mine[r.id] case final clock? when clock.compareTo(r.clock) <= 0) {
-        _db.execute('DELETE FROM carried WHERE doc = ? AND id = ?', [docId, r.id]);
+    final there = [
+      for (final r in recs)
+        if (mine[r.id] case final clock? when clock.compareTo(r.clock) <= 0) r.id,
+    ];
+    if (there.isEmpty) return;
+    atomically(() {
+      for (final id in there) {
+        _db.execute('DELETE FROM carried WHERE doc = ? AND id = ?', [docId, id]);
       }
-    }
+    });
   }
 
   /// Sends what is still carried of a paper to the cloud, in this device's own file.

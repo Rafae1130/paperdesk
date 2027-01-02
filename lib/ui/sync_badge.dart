@@ -110,20 +110,30 @@ class _WatchState<T> extends State<Watch<T>> {
   late final StreamSubscription<Object?> _changes;
   late T _value = widget.read();
 
+  /// Behind a paper the library need not follow every stroke. It reads anew when it comes back.
+  bool _hidden = false;
+
   @override
   void initState() {
     super.initState();
     _changes = widget.changes.listen((_) {
-      if (!mounted) return;
+      if (!mounted || _hidden) return;
       final now = widget.read();
       if (now != _value) setState(() => _value = now);
     });
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _hidden = !TickerMode.valuesOf(context).enabled;
+    if (!_hidden) _value = widget.read();
+  }
+
+  @override
   void didUpdateWidget(Watch<T> old) {
     super.didUpdateWidget(old);
-    _value = widget.read();
+    if (!_hidden) _value = widget.read();
   }
 
   @override

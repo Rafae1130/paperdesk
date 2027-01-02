@@ -6,6 +6,7 @@ import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:material_ui/material_ui.dart';
 import 'package:web/web.dart' as web;
 
+import '../../platform/keyboard.dart';
 import '../glass/web/glass_element.dart' show cssColour;
 import '../glass/web/springy_element.dart';
 
@@ -16,6 +17,8 @@ import '../glass/web/springy_element.dart';
 /// to where the field was, and the app moves its window up as well, so what was typed was out of sight. This window is at the top, where
 /// no keyboard reaches, and follows the page if it is pushed all the same. It takes the cursor within the tap that opened it, without which
 /// Safari may not show the keyboard.
+///
+/// The browser's own "Back" closes what lies under this window. Then the window goes as well, and what was typed is kept.
 Future<String?> askForWords(
   BuildContext context, {
   required String title,
@@ -29,7 +32,8 @@ Future<String?> askForWords(
     _styled = true;
     web.document.head!.append(web.HTMLStyleElement()..textContent = _css);
   }
-  final c = Theme.of(context).colorScheme, had = FocusManager.instance.primaryFocus;
+  leaveFieldWithoutKeyboard();
+  final c = Theme.of(context).colorScheme, under = ModalRoute.of(context), had = FocusManager.instance.primaryFocus;
   had?.unfocus(); // or the pages would take the space bar
   final done = Completer<String?>();
   final back = web.HTMLDivElement()..className = 'paper-write-back';
@@ -81,12 +85,14 @@ Future<String?> askForWords(
     web.window.scrollTo(0.toJS, 0);
     done.complete(text);
     SchedulerBinding.instance.addPostFrameCallback((_) {
-      if (had?.context != null) had!.requestFocus();
+      if (had?.context != null && (under?.isActive ?? true)) had!.requestFocus();
     });
     SchedulerBinding.instance.scheduleFrame();
   }
 
   void finish() => close(field.value.trim());
+  // Nothing in it would mean to delete the mark, which nobody has asked for.
+  under?.popped.then((_) => close(field.value.trim().isEmpty ? null : field.value.trim())).ignore();
   web.HTMLElement button(String name, String className, void Function() f) {
     final e = web.HTMLDivElement()
       ..className = className

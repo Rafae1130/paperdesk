@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:paperdesk/core/pdf_contents.dart';
 import 'package:paperdesk/core/remote.dart';
 import 'package:paperdesk/core/store.dart';
+import 'package:paperdesk/core/timings.dart';
 import 'package:paperdesk/live/live_papers.dart';
 import 'package:paperdesk/live/wire.dart';
 
@@ -22,6 +23,25 @@ class Net {
 
   /// A tablet was put to sleep: its lines are dead, and only the other side notices.
   void cut(FakeWire w) => w.dead = true;
+
+  /// A tablet fell asleep for a moment: what is sent waits until [wake].
+  void sleep() {
+    for (final w in up) {
+      w
+        ..held = []
+        ..onQuiet?.call(true);
+    }
+  }
+
+  void wake() {
+    for (final w in up) {
+      final held = w.held!;
+      w
+        ..held = null
+        ..onQuiet?.call(false);
+      held.forEach(w.send);
+    }
+  }
 
   /// The Wi-Fi is gone, and everybody notices.
   void part() {
@@ -42,6 +62,8 @@ class FakeWire extends Wire {
   bool closed = false, dead = false;
 
   final sent = <String>[];
+  List<String>? held;
+  int get pings => sent.where((t) => t == '.{"t":"ping"}').length;
 
   /// While the Wi-Fi is slow: what is sent piles up, and arrives late.
   Completer<void>? busy;
@@ -79,6 +101,7 @@ class FakeWire extends Wire {
   @override
   void send(String text) {
     expect(text.length, lessThan(16000), reason: 'longer messages do not get through everywhere');
+    if (held case final h?) return h.add(text);
     final o = other!;
     sent.add(text);
     if (dead || o.dead) return;
@@ -196,7 +219,7 @@ void main() {
     for (final w in net.up.toList()) {
       final was = w.onText!;
       w.onText = (t) {
-        texts.add(t);
+        if (t.contains('marks')) texts.add(t);
         was(t);
       };
     }
@@ -338,6 +361,147 @@ void main() {
     await rounds([a, b]);
     expect([a.live.connected, b.live.connected], [1, 1]);
     expect(b.store.rec(pb, 'm')?.data, ink('while it slept'));
+  });
+
+  /// Two devices that are connected: the one that calls comes first.
+  Future<(List<Live>, List<FakeWire>, Map<Live, String>)> connected() async {
+    final (all, ids) = await devices(2);
+    for (final (i, l) in all.indexed) {
+      l.live.opened(ids[i]);
+    }
+    final papers = {for (final (i, l) in all.indexed) l: ids[i]};
+    await rounds(all);
+    expect([for (final l in all) l.live.connected], [1, 1]);
+    all.sort((a, b) => a.store.device.compareTo(b.store.device));
+    return (all, net.up.toList(), papers);
+  }
+
+  for (final calls in [true, false]) {
+    final who = calls ? 'calls' : 'is called';
+    for (final atOnce in [true, false]) {
+      test('a tablet that $who slept so long that the other gave the line up, and hears of that '
+          '${atOnce ? 'while' : 'after'} it asks the old line', () async {
+        final (all, ends, _) = await connected();
+        final [tablet, pc] = calls ? all : all.reversed.toList();
+        ends.forEach(net.cut);
+        ends[calls ? 1 : 0].onClosed!();
+        Live.clock = Live.clock.add(const Duration(minutes: 1));
+        await rounds([pc], 2);
+        expect(pc.live.connected, 0);
+        Live.clock = Live.clock.add(const Duration(minutes: 1));
+        final woken = tablet.live.woken();
+        if (!atOnce) await woken;
+        await tablet.d.engine.sync();
+        await woken;
+        for (var i = 0; i < 2; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 1600));
+          await rounds(all, 4);
+        }
+        expect([for (final l in all) l.live.connected], [1, 1]);
+      });
+    }
+
+    test('a tablet that $who finds its line dead while the other still waits for it', () async {
+      final (all, ends, _) = await connected();
+      final [tablet, pc] = calls ? all : all.reversed.toList();
+      ends.forEach(net.cut);
+      ends[calls ? 1 : 0].onQuiet!(true);
+      Live.clock = Live.clock.add(const Duration(minutes: 1));
+      await tablet.live.woken();
+      // Without asking the dead line again, which would take a second and a half.
+      await rounds([tablet, pc], 4);
+      expect([for (final l in all) l.live.connected], [1, 1]);
+      expect(pc.hurries + tablet.hurries, lessThanOrEqualTo(6));
+    });
+  }
+
+  test(
+    'a device that is asleep does not count as connected, holds nothing up, and gets all of it when it wakes',
+    () async {
+      final ([a, b], ends, papers) = await connected();
+      net.sleep();
+      expect(
+        [a.live.connected, a.found],
+        [
+          0,
+          ['name of ${b.d.name} connecting'],
+        ],
+      );
+      a.store.put(papers[a]!, 'm1', ink('1'));
+      a.store.put(papers[a]!, 'm2', ink('2'));
+      await a.d.engine.sync();
+      expect(a.store.doc(papers[a]!)!.pending, isFalse);
+      expect(
+        [
+          for (final f in cloud.notes)
+            for (final r in f['records']! as List) (r as Map)['id'],
+        ],
+        ['m1', 'm2'],
+      );
+      expect(b.store.marks(papers[b]!), 0);
+      final before = cloud.logLength;
+      net.wake();
+      await pumpEventQueue();
+      expect(b.store.marks(papers[b]!), 2);
+      expect([a.live.connected, b.live.connected, net.up.length, net.up.containsAll(ends)], [1, 1, 2, true]);
+      expect(cloud.logLength, before);
+    },
+  );
+
+  test('pings follow a mark until one is answered, and then it is silent', () async {
+    final ([a, b], [end, _], papers) = await connected();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    final before = end.pings;
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(end.pings, before, reason: 'nobody writes');
+
+    a.store.put(papers[a]!, 'm1', ink('1'));
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(end.pings - before, 1);
+
+    // While the pen moves, the next point shows that one is missing.
+    final drawing = end.pings;
+    for (var i = 0; i < 20; i++) {
+      a.live.draw(papers[a]!, {'id': 'ink', 'n': i});
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
+    expect(end.pings - drawing, lessThan(5));
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(end.pings - drawing, inInclusiveRange(1, 6), reason: 'it rests');
+
+    // Answers take a while: several marks in a row have the same pings.
+    end.other!.late = const Duration(milliseconds: 300);
+    final slow = end.pings;
+    for (var i = 0; i < 10; i++) {
+      a.store.put(papers[a]!, 'n$i', ink('1'));
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 800));
+    expect(end.pings - slow, inInclusiveRange(3, 20));
+    expect(b.store.marks(papers[b]!), 11);
+
+    end.dead = true;
+    final dead = end.pings;
+    for (var i = 0; i < 5; i++) {
+      a.store.put(papers[a]!, 'o$i', ink('1'));
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+    }
+    expect(end.pings - dead, inInclusiveRange(50, 100), reason: 'without an answer it stops after two seconds');
+  });
+
+  test('the pings tell how long the way to the other device and back takes', () async {
+    Timings.on = true;
+    addTearDown(() {
+      Timings.on = false;
+      Timings.trips.clear();
+    });
+    final ([a, _], [end, _], papers) = await connected();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    Timings.trips.clear();
+    end.late = const Duration(milliseconds: 50);
+    a.store.put(papers[a]!, 'm1', ink('1'));
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(Timings.trips.single, inInclusiveRange(49, 120));
   });
 
   test('on different networks the cloud does it alone, without endless attempts', () async {

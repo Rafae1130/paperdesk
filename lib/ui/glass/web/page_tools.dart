@@ -1,7 +1,8 @@
+import 'dart:async';
 import 'dart:js_interop';
 
 import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation;
-import 'package:material_ui/material_ui.dart' show EdgeInsets, IconData;
+import 'package:material_ui/material_ui.dart' show Color, EdgeInsets, IconData;
 import 'package:web/web.dart' as web;
 
 import '../glass_look.dart';
@@ -40,12 +41,20 @@ class PageTools {
   final full = web.HTMLDivElement(), small = web.HTMLDivElement();
   late final _spring = PageSpring(_draw);
   List<ToolChoice> _now = const [];
+  GlassLook? _look;
+  Timer? _later;
   String _made = '', _page = '';
   bool _less = false;
   double _beside = 0;
   final _buttons = <web.HTMLElement>[];
   List<web.HTMLElement> _numbers = const [];
   web.HTMLElement? _used;
+
+  /// The button of the tool in use.
+  web.HTMLElement? get inUse => switch (_now.indexWhere((t) => t.on)) {
+    -1 => null,
+    final i => _buttons[i],
+  };
 
   late final _watch = web.ResizeObserver(((JSAny _, JSAny _) => _resized()).toJS);
 
@@ -64,6 +73,7 @@ class PageTools {
 
   void close() {
     _watch.disconnect();
+    _later?.cancel();
     motion.small.removeListener(_go);
     _spring.stop();
   }
@@ -77,6 +87,13 @@ class PageTools {
         ..visibility = now.opacity > 0.01 ? 'visible' : 'hidden'
         ..transform = 'translateX(-50%) scale(${now.scale})'
         ..setProperty('--shown', '${now.opacity}');
+    }
+  }
+
+  /// How slowly the button in use gets another colour: softly for another tool, at once for another theme, as all else does.
+  void _soft(String time) {
+    for (final e in [full, small]) {
+      e.style.setProperty('--soft', time);
     }
   }
 
@@ -96,6 +113,12 @@ class PageTools {
       _made = kind;
       _make(tools);
     }
+    if (look != _look) {
+      _look = look;
+      _soft('0s');
+      _later?.cancel();
+      _later = Timer(const Duration(milliseconds: 200), () => _soft('120ms'));
+    }
     for (final e in [full, small]) {
       asGlass(e, look.bar, radius: 26);
       e.style
@@ -104,10 +127,16 @@ class PageTools {
         ..setProperty('--ink-on', cssColour(look.onAccent))
         ..setProperty('--line', cssColour(look.line));
     }
+    void dot(web.HTMLElement e, int? colour) {
+      e.classList.toggle('dotted', colour != null);
+      if (colour != null) e.style.setProperty('--dot', cssColour(Color(look.page.shown(colour) | 0xFF000000)));
+    }
+
     for (final (i, t) in tools.indexed) {
-      _buttons[i].setAttribute('aria-pressed', '${t.on}');
+      dot(_buttons[i]..setAttribute('aria-pressed', '${t.on}'), t.colour);
     }
     final used = tools.where((t) => t.on).firstOrNull ?? tools.first;
+    dot(_used!, used.colour);
     _used!
       ..setAttribute('data-icon', _letter(used.icon))
       ..firstElementChild!.textContent = used.name;
@@ -146,7 +175,7 @@ class PageTools {
       springyElement(e, () => _now[i].onTap());
       _buttons.add(e);
     }
-    _used = _add(small, 'paper-tool')..append(web.HTMLSpanElement());
+    _used = _add(small, 'paper-tool bare')..append(web.HTMLSpanElement());
     _numbers = [
       for (final e in [full, small]) _add(e, 'paper-number')..textContent = _page,
     ];
@@ -166,6 +195,16 @@ class PageSpring {
     _way = GlassSprings.towards(spring, _at, target, _speed);
     _began = -1;
     _next ??= web.window.requestAnimationFrame(_step.toJS);
+  }
+
+  bool get rests => _next == null;
+
+  /// There at once.
+  void jump(double target) {
+    stop();
+    _at = target;
+    _speed = 0;
+    draw(target);
   }
 
   double _speed = 0;
@@ -195,11 +234,18 @@ const _css = '''
   padding: 0 8px; white-space: nowrap; transform-origin: 50% 100%; font: 500 14.5px/20px Arial, Helvetica, sans-serif;
   touch-action: none; cursor: default; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none }
 .paper-tools > * { opacity: var(--shown, 1) }
-.paper-tool { display: flex; align-items: center; height: 38px; padding: 0 11px; border-radius: 19px; cursor: pointer }
+.paper-tool { position: relative; display: flex; align-items: center; height: 38px; padding: 0 11px; border-radius: 19px; cursor: pointer }
 .paper-tool::before { content: attr(data-icon); font: 20px/1 PaperIcons }
 .paper-tool span { margin-left: 7px }
+/* The colour in use, if that cannot be seen elsewhere. It sits at the edge of the button as if cut out of it: on the button itself it might
+   have the same colour, as black on a black one. */
+.paper-tool::after { content: ''; position: absolute; right: -1px; bottom: -1px; width: 9px; height: 9px; border: 2px solid var(--solid);
+  border-radius: 50%; background: var(--dot); transform: scale(0); transition: transform 180ms cubic-bezier(.3, 1.5, .6, 1) }
+.paper-tool.dotted::after { transform: none }
+.paper-tool.bare::after { left: 23px; top: 21px }
+@media (prefers-reduced-motion: reduce) { .paper-tool::after { transition: none } }
 .narrow .paper-tool span, .narrow .paper-number { display: none }
-.paper-tool { transition: background 120ms }
+.paper-tool { transition: background var(--soft) }
 .paper-tool.hovered { background: color-mix(in srgb, var(--line) 75%, transparent) }
 .paper-tool.pressed { background: var(--line) }
 .paper-tool[aria-pressed=true].hovered { background: color-mix(in srgb, var(--on) 88%, white) }

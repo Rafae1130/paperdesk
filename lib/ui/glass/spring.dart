@@ -35,6 +35,10 @@ extension SpringTo on AnimationController {
 /// [x] on a line that is 0 at [from] and 1 at [to], not beyond.
 double part(double x, double from, double to) => ((x - from) / (to - from)).clamp(0.0, 1.0);
 
+/// What a bar looks like on its way into the button it belongs to, from 0 (all of it) to 1 (gone).
+({double opacity, double scale}) foldedBar(double p) =>
+    (opacity: ((1 - p) * 2.6).clamp(0.0, 1.0), scale: math.max(0.02, 1 - 0.86 * p));
+
 /// What the shrinking bar looks like at [p], from 0 (all tools) to 1 (only the one in use). Two pieces of glass change places.
 ({double opacity, double scale}) fullBar(double p, {required bool less}) =>
     less ? (opacity: 1 - p.clamp(0.0, 1.0), scale: 1) : (opacity: (1 - p * 1.7).clamp(0.0, 1.0), scale: 1 - 0.46 * p);

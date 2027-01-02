@@ -182,6 +182,10 @@ class GlassLook extends ThemeExtension<GlassLook> {
   final Color ink, soft;
   final Color accent, onAccent, link, danger, line, well, field;
 
+  /// The bar at the right edge of pages and lists, half see-through, and a thin line around it: one of the two is seen on whatever is behind.
+  Color get thumb => ink.withAlpha(0x99);
+  Color get thumbRim => page.paper.withAlpha(0x99);
+
   /// Right at the top, where a tablet draws its clock, in one colour; the page around the web version has it too.
   final Color strip;
 
@@ -354,7 +358,9 @@ class GlassLook extends ThemeExtension<GlassLook> {
   }
 
   /// The same look for everything that Flutter's own widgets draw.
-  ThemeData get theme {
+  ThemeData get theme => _themes[this] ??= _usualTheme();
+  static final _themes = Expando<ThemeData>();
+  ThemeData _usualTheme() {
     final solid = menu.solid.withAlpha(255);
     final colours = ColorScheme.fromSeed(seedColor: accent, brightness: dark ? Brightness.dark : Brightness.light)
         .copyWith(

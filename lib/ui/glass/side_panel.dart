@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../list_glide.dart' show QuickTouch;
 import 'glass.dart';
 import 'app_glide.dart';
 import 'glide.dart';
@@ -19,6 +20,7 @@ class SidePanel extends StatefulWidget {
     this.surface,
     this.width = 366,
     this.floats = true,
+    this.opacity = listOpacity,
     this.onSpot,
     this.spot,
     this.high,
@@ -45,6 +47,9 @@ class SidePanel extends StatefulWidget {
   /// panel; then it must be drawn by the app itself, also in the web version.
   final bool floats;
 
+  /// How much it hides of the page that it floats over.
+  final double opacity;
+
   /// If given, the panel can be moved by its upper end. Told where it was put: as parts of the room that is free beside and above it, or
   /// null for its place at the right edge, where it is as high as the screen.
   final void Function(Offset? spot)? onSpot;
@@ -58,7 +63,8 @@ class SidePanel extends StatefulWidget {
   /// Where the button is that it goes into when it is closed, on the screen.
   final Rect? Function()? button;
 
-  static const opacity = 0.9;
+  /// The user wants to see less of the page through the chat than through the list of marks.
+  static const listOpacity = 0.9, chatOpacity = 0.95;
 
   /// How much of its upper end is for moving it.
   static const grip = 56.0;
@@ -82,6 +88,7 @@ class _SidePanelState extends State<SidePanel> with TickerProviderStateMixin {
   /// What it showed stays while it goes away.
   late Widget _last = widget.panel;
   late GlassSurface? _lastSurface = widget.surface;
+  late double _lastOpacity = widget.opacity;
   late double _width = widget.width;
   static const _margin = EdgeInsets.fromLTRB(14, 6, 12, 14);
   double _from = 0, _way = 0;
@@ -231,6 +238,7 @@ class _SidePanelState extends State<SidePanel> with TickerProviderStateMixin {
     if (widget.open) {
       _last = widget.panel;
       _lastSurface = widget.surface;
+      _lastOpacity = widget.opacity;
       if (_laid == null || widget.onSpot == null) {
         _width = widget.width;
         _high = widget.high;
@@ -339,7 +347,7 @@ class _SidePanelState extends State<SidePanel> with TickerProviderStateMixin {
   }
 
   GlassSurface _surface(GlassSurface s) {
-    final opacity = !widget.floats || GlassScope.lessOf(context) ? 1.0 : SidePanel.opacity;
+    final opacity = !widget.floats || GlassScope.lessOf(context) ? 1.0 : _lastOpacity;
     Color over(Color c) => Color.alphaBlend(c, s.solid).withValues(alpha: opacity);
     return GlassSurface(
       top: over(s.top),
@@ -435,6 +443,8 @@ class _SidePanelState extends State<SidePanel> with TickerProviderStateMixin {
       _Sideways: GestureRecognizerFactoryWithHandlers<_Sideways>(
         () => _Sideways((at) => !_moves || at.dy >= SidePanel.grip),
         (g) => g
+          // As soon as what is in the chat scrolls, or a swipe aslant would scroll it and no longer close it.
+          ..gestureSettings = _moves ? const DeviceGestureSettings(touchSlop: QuickTouch.way) : null
           ..onDown = _down
           ..onUpdate = _move
           ..onEnd = ((d) => _drop(d.velocity.pixelsPerSecond.dx))

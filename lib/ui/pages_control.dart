@@ -24,6 +24,7 @@ class BarOptions {
     this.actions = const [],
     this.hint,
     this.atTop = false,
+    this.folded,
   });
 
   final List<int> colours;
@@ -42,6 +43,9 @@ class BarOptions {
 
   /// So that it does not cover the selected mark.
   final bool atTop;
+
+  /// Whether it is put away, into the button of its tool; null for a bar that always shows.
+  final bool? folded;
 }
 
 /// Between the reader's screen and the pages of the web version.

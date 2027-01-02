@@ -53,13 +53,14 @@ class ReaderScreen extends StatefulWidget {
 }
 
 class _ReaderScreenState extends State<ReaderScreen> {
-  late final _reader = ReaderController(widget.app.store, widget.docId);
+  late final _reader = ReaderController(widget.app.store, widget.docId, live: widget.app.live);
 
   final _pages = PagesControl();
 
   /// Whether the pages move, for the glass over them.
   final _motion = PageMotion();
   final _pageShown = ValueNotifier<int?>(null);
+  final _toolBar = GlobalKey<GlassToolBarState>();
 
   /// In an installed app, for its viewer.
   final _viewer = PdfViewerController();
@@ -89,7 +90,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   /// What this screen shows of the marks and tools. Most strokes change nothing of it, and then it is not built anew.
   late final _shown = ValueNotifier(_look());
   Object _look() => (
-    (_reader.tool, _reader.colour, _reader.penWidth),
+    (_reader.tool, _reader.folded, _reader.colour, _reader.penWidth),
     (_reader.selected, _reader.selectionLow),
     (_reader.canUndo, _reader.canRedo),
     _listing ? Object() : null, // the list shows every mark
@@ -258,7 +259,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       if (!mounted) return;
       _tell(why);
       // Setting up the pages takes a moment, which would make the screen change stutter.
-      final arriving = ModalRoute.of(context)?.animation;
+      final arriving = PaperRoute.of(context)?.animation;
       while (mounted && arriving != null && !arriving.isCompleted) {
         await WidgetsBinding.instance.endOfFrame;
       }
@@ -541,6 +542,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                         onOpen: _chatLast ? _chat : _list,
                         width: _chatting ? chatWidth : _listWidth,
                         surface: _chatting ? GlassLook.of(context).chat : null,
+                        opacity: _chatting ? SidePanel.chatOpacity : SidePanel.listOpacity,
                         spot: _chatting ? spot : null,
                         onSpot: _chatting ? (to) => setState(() => widget.app.chats.spot = to) : null,
                         high: _chatting ? size.high : null,
@@ -561,7 +563,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
                               beside(
                                 Align(
                                   alignment: o.atTop ? Alignment.topCenter : Alignment.bottomCenter,
-                                  child: SafeArea(child: ExcludeFocus(child: OptionsCard(o))),
+                                  child: SafeArea(
+                                    child: ExcludeFocus(
+                                      child: OptionsCard(o, button: () => _toolBar.currentState?.inUse),
+                                    ),
+                                  ),
                                 ),
                               ),
                             if (!kIsWeb && _open)
@@ -572,6 +578,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                                     minimum: const EdgeInsets.only(bottom: GlassToolBar.edge),
                                     child: ExcludeFocus(
                                       child: GlassToolBar(
+                                        key: _toolBar,
                                         tools: _tools(),
                                         motion: _motion,
                                         page: _pageShown,
@@ -635,7 +642,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
       (Tool.note, Icons.sticky_note_2_outlined, 'Note', 'Note'),
       (Tool.eraser, Icons.auto_fix_normal_outlined, 'Eraser', 'Eraser'),
     ])
-      (icon: icon, name: name, hint: hint, on: _reader.tool == tool, onTap: () => _reader.tool = tool),
+      (
+        icon: icon,
+        name: name,
+        hint: hint,
+        on: _reader.tool == tool,
+        colour: _reader.tool != tool || !_reader.folded
+            ? null
+            : tool == Tool.highlight
+            ? _reader.highlightColour
+            : _reader.inkColour,
+        onTap: () => _reader.press(tool),
+      ),
   ];
 
   /// What can be chosen for the tool, the selected mark or the selected words.
@@ -659,7 +677,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
             '${fingers ? '\nTwo fingers move the page.' : ''}',
       );
     }
-    final colours = sel != null ? sel is! Note : const {Tool.highlight, Tool.pen, Tool.text}.contains(tool);
+    final colours = sel != null ? sel is! Note : tool.coloured;
     if (sel == null && !colours) return null;
     final asked = chatOn && sel != null ? widget.app.chats.book.about(widget.docId, sel.id) : null;
     return BarOptions(
@@ -688,6 +706,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         _ => null,
       },
       atTop: sel != null && _reader.selectionLow,
+      folded: sel == null ? _reader.folded : null,
     );
   }
 
@@ -701,6 +720,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       reader: _reader,
       search: _search as ViewerSearch,
       control: _pages,
+      motion: _motion,
       firstPage: widget.page ?? _store.meta(widget.docId, Meta.lastPage) as int? ?? 1,
       onPage: (n) => _pageTurned(n ?? _page ?? 1),
       download: _download,

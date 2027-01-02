@@ -97,6 +97,41 @@ void main() {
     });
   }
 
+  test('a tool pressed again puts its colours away, any other begins with them', () {
+    final reader = ReaderController(store, doc);
+    addTearDown(reader.dispose);
+    for (final tool in [Tool.highlight, Tool.pen, Tool.text]) {
+      reader.press(tool);
+      expect((reader.tool, reader.folded), (tool, false));
+      reader.press(tool);
+      expect((reader.tool, reader.folded), (tool, true));
+      reader.press(tool);
+      expect((reader.tool, reader.folded), (tool, false));
+      reader.press(tool); // left so for the next one
+    }
+    for (final tool in [Tool.note, Tool.eraser, Tool.browse]) {
+      for (var i = 0; i < 3; i++) {
+        reader.press(tool);
+        expect((reader.tool, reader.folded), (tool, false), reason: 'there is nothing to put away');
+      }
+    }
+    // A question in between changes nothing of it.
+    reader
+      ..press(Tool.pen)
+      ..press(Tool.pen)
+      ..tool = Tool.askWords;
+    expect(reader.folded, isFalse);
+    reader.stopAsking();
+    expect((reader.tool, reader.folded), (Tool.pen, true));
+    // With a mark selected the bar is about that mark, and a press on the tool is only back to the tool.
+    final a = mark(Random(1), 1);
+    reader
+      ..add(a)
+      ..select(a)
+      ..press(Tool.pen);
+    expect((reader.selected, reader.folded), (null, false));
+  });
+
   test('marks that are in the PDF itself are not drawn again, whatever becomes of them', () async {
     Ink ink(String id) => Ink(
       id: id,

@@ -7,8 +7,10 @@ import 'package:pdfrx/pdfrx.dart';
 
 import 'app_services.dart';
 import 'platform/already_open.dart';
+import 'platform/keyboard.dart';
 import 'platform/wheel.dart';
 import 'platform/platform.dart' show showGround;
+import 'ui/glass/later_theme.dart';
 import 'ui/glass/themes.dart';
 import 'ui/library_screen.dart';
 import 'ui/web_pages.dart' show watchHover;
@@ -66,6 +68,8 @@ class _PaperdeskAppState extends State<PaperdeskApp> {
       _showGround();
     });
 
+  final _keyboard = KeyboardStaysAway();
+
   void _showGround() {
     final look = AppTheme.of(_theme.value).look;
     showGround(look.strip, dark: look.dark);
@@ -116,10 +120,13 @@ class _PaperdeskAppState extends State<PaperdeskApp> {
         debugShowCheckedModeBanner: false,
         theme: AppTheme.of(_theme.value).look.theme,
         themeAnimationDuration: Duration.zero,
+        navigatorObservers: [_keyboard],
         builder: (context, screen) => ThemeChoice(value: _theme, child: screen!),
         home: home,
       ),
-      child: LibraryScreen(app: widget.app, openAtStart: widget.openAtStart),
+      child: LaterTheme(
+        child: LibraryScreen(app: widget.app, openAtStart: widget.openAtStart),
+      ),
     ),
   );
 }

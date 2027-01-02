@@ -8,8 +8,8 @@ import 'package:pdfrx/pdfrx.dart';
 
 import '../core/annotation.dart';
 import '../core/ink_path.dart';
-import '../core/store.dart';
 import '../core/text_layout.dart';
+import '../live/drawn_now.dart';
 import 'glass/glass_look.dart';
 import 'mark_text.dart';
 import 'page_colours.dart';
@@ -44,8 +44,22 @@ class _PageLayerState extends State<PageLayer> {
   /// Redraws only what is under the pen or finger now, not the marks already on the page.
   final _live = _Signal();
 
+  /// Marks that an eraser on another device has touched.
+  late Set<String> _gone = _r.coming.gone;
+
+  void _came() {
+    if (!identical(_gone, _r.coming.gone)) setState(() => _gone = _r.coming.gone);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _r.coming.addListener(_came);
+  }
+
   @override
   void dispose() {
+    _r.coming.removeListener(_came);
     _live.dispose();
     super.dispose();
   }
@@ -58,7 +72,9 @@ class _PageLayerState extends State<PageLayer> {
     if (k.tool.marksAlong) {
       _r.textOf(widget.page).then((t) {
         k.text = t;
-        if (mounted) _live.fire();
+        if (!mounted) return;
+        _live.fire();
+        if (_stroke == k) _tellMarked(k);
       }, onError: (Object _) {});
     }
     _move(e.localPosition);
@@ -69,18 +85,29 @@ class _PageLayerState extends State<PageLayer> {
     if (k == null) return;
     switch (k.tool) {
       case Tool.pen:
-        if (k.write(_map.toPage(at))) _live.fire();
+        if (!k.write(_map.toPage(at))) return;
+        _live.fire();
+        _r.telling.line(k.id, k.line, _place, colour: k.colour, width: k.width);
       case Tool.eraser:
         final marks = _r.onPage(_page), before = k.erased.length;
         for (final o in k.way(at)) {
           k.erase(marks, _map.toPage(o), _reach);
         }
-        if (k.erased.length > before) setState(() {});
+        if (k.erased.length == before) return;
+        setState(() {});
+        _r.telling.erase(k.id, k.erased.keys);
       case Tool.highlight || Tool.askWords || Tool.askFigure:
         k.at = at;
         _live.fire();
+        _tellMarked(k);
       default:
     }
+  }
+
+  Place _place() => (page: _page, at: _page, onPage: (p) => p);
+
+  void _tellMarked(Stroke k) {
+    if (k.tool == Tool.highlight) _r.telling.highlight(k.id, () => k.marked(_map, k.from, k.at));
   }
 
   void _up() {
@@ -89,19 +116,28 @@ class _PageLayerState extends State<PageLayer> {
     switch (k.tool) {
       case Tool.pen:
         _end();
-        _r.add(k.ink(steady(k.line), page: _page, id: Store.newId()));
+        _r.telling.end();
+        _r.add(k.ink(steady(k.line), page: _page));
       case Tool.eraser:
         _stroke = null;
         _r.erase(k.erased.values);
+        if (k.erased.isNotEmpty) _r.telling.off(k.id);
         _end();
       case Tool.highlight:
         _end();
-        if (!k.isTap) _r.highlightAlong(widget.page, _map, k.from, k.at, colour: k.colour).ignore();
+        if (k.isTap) return _r.telling.off(k.id);
+        _r.telling.end();
+        _r.highlightAlong(widget.page, _map, k.from, k.at, colour: k.colour, id: k.id).ignore();
       case Tool.askWords || Tool.askFigure:
         _end();
         if (!k.isTap) _r.askAlong(widget.page, _map, k.from, k.at, tool: k.tool).ignore();
       default:
     }
+  }
+
+  void _drop() {
+    if (_stroke case final k?) _r.telling.off(k.id);
+    _end();
   }
 
   /// Also shows the tool that may have been chosen meanwhile. What was being drawn has a layer of its own, which must be told that it
@@ -130,7 +166,7 @@ class _PageLayerState extends State<PageLayer> {
   List<Annotation> _atRest(Annotation? moving) {
     final marks = [
       for (final a in _r.onPage(_page))
-        if (!(_stroke?.erased.containsKey(a.id) ?? false) && a.id != moving?.id) a,
+        if (!(_stroke?.erased.containsKey(a.id) ?? false) && !_gone.contains(a.id) && a.id != moving?.id) a,
     ];
     return listEquals(marks, _shownMarks) ? _shownMarks : _shownMarks = marks;
   }
@@ -164,6 +200,13 @@ class _PageLayerState extends State<PageLayer> {
                     colours: GlassLook.of(context).page,
                   ),
                 ),
+              ),
+            ),
+          ),
+          Positioned.fill(
+            child: IgnorePointer(
+              child: RepaintBoundary(
+                child: CustomPaint(painter: _ComingPainter(_r.coming, _map, GlassLook.of(context).page)),
               ),
             ),
           ),
@@ -229,7 +272,7 @@ class _PageLayerState extends State<PageLayer> {
                   ..onDown = _down
                   ..onMove = _move
                   ..onUp = _up
-                  ..onCancel = _end,
+                  ..onCancel = _drop,
               ),
             },
             child: IgnorePointer(child: paint),
@@ -397,6 +440,29 @@ class _MarksPainter extends CustomPainter {
       !identical(marks, old.marks) ||
       !identical(map.page, old.map.page) ||
       map.size != old.map.size;
+}
+
+/// What is being drawn on the user's other devices right now. On a layer of its own: it changes many times a second.
+class _ComingPainter extends CustomPainter {
+  _ComingPainter(this.coming, this.map, this.colours) : super(repaint: coming);
+
+  final DrawnThere coming;
+  final PageMap map;
+  final PageColours colours;
+
+  @override
+  void paint(Canvas canvas, Size _) {
+    final marks = coming.onPage(map.page.pageNumber);
+    if (marks.isEmpty) return;
+    canvas.clipRect(Offset.zero & map.size);
+    for (final a in marks) {
+      _paintMark(canvas, map, a, colours);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_ComingPainter old) =>
+      colours != old.colours || !identical(map.page, old.map.page) || map.size != old.map.size;
 }
 
 /// What is being drawn, marked or moved right now, and the frame around the selected mark.

@@ -11,6 +11,9 @@ import 'package:paperdesk/ui/glass/glass_menu.dart';
 import 'package:paperdesk/ui/glass/side_panel.dart';
 import 'package:paperdesk/ui/glass/spring.dart';
 import 'package:paperdesk/ui/glass/tool_bar.dart';
+import 'package:paperdesk/ui/options_card.dart';
+import 'package:paperdesk/ui/pages_control.dart';
+import 'package:paperdesk/ui/reader_controller.dart';
 
 /// The colour that [s] has over [behind], at its upper and its lower edge, as the graphics chip computes it.
 List<Color> over(GlassSurface s, Color behind) {
@@ -63,11 +66,11 @@ void main() {
 
       test('in the chat of the $name theme', () {
         final c = look.chatLook, light = c.glow.colors.first;
-        // Nine tenths of it cover the paper, which is black or white there at worst.
+        // It covers most of the paper, which is black or white there at worst.
         final behind = [const Color(0xFF000000), const Color(0xFFFFFFFF)];
         for (final ground in [
           for (final own in [look.chat.top, look.chat.bottom, Color.alphaBlend(light, look.chat.top)])
-            for (final b in behind) Color.lerp(b, own, 0.9)!,
+            for (final b in behind) Color.lerp(b, own, SidePanel.chatOpacity)!,
         ]) {
           for (final ink in [c.ink, c.soft, c.link, c.error]) {
             expect(contrast(ink, ground), greaterThanOrEqualTo(4.5), reason: '$ink on $ground');
@@ -321,6 +324,7 @@ void main() {
     required void Function(StateSetter) setter,
     List<bool>? told,
     Rect? Function()? button,
+    double? Function()? opacity,
   }) {
     var open = false;
     return app(
@@ -340,6 +344,7 @@ void main() {
               open = o;
             }),
             button: button,
+            opacity: opacity?.call() ?? SidePanel.listOpacity,
             panel: const Center(child: Text('chat')),
             page: const SizedBox.expand(key: ValueKey('page')),
           );
@@ -349,6 +354,13 @@ void main() {
   }
 
   double left(WidgetTester t) => t.getTopLeft(panel).dx;
+
+  /// How much the panel hides of what is below it.
+  (double, double) hides(WidgetTester t) {
+    final s = t.widget<Glass>(find.byWidgetPredicate((w) => w is Glass && w.behind == Behind.ground)).surface;
+    return (s.top.a, s.bottom.a);
+  }
+
   double page(WidgetTester t) => t.getSize(find.byKey(const ValueKey('page'))).width;
 
   /// The panel is there but has not moved yet: it is first drawn where it cannot be seen.
@@ -378,8 +390,7 @@ void main() {
     await t.pumpAndSettle();
     expect((left(t), told.length), (800 - 366 + 14, 0), reason: 'goes on to where it was going');
     expect(page(t), 800, reason: 'the page keeps its size');
-    final ground = t.widget<Glass>(find.byWidgetPredicate((w) => w is Glass && w.behind == Behind.ground)).surface;
-    expect((ground.top.a, ground.bottom.a), (0.9, 0.9));
+    expect(hides(t), (0.9, 0.9));
 
     await t.fling(find.text('chat'), const Offset(120, 0), 1500);
     expect(told, [false], reason: 'a third of the way is enough when thrown');
@@ -392,6 +403,29 @@ void main() {
     await t.timedDrag(find.text('chat'), const Offset(60, 0), const Duration(seconds: 1));
     await t.pumpAndSettle();
     expect((left(t), told.length), (800 - 366 + 14, 1), reason: 'pulled a little and let go: it comes back');
+  });
+
+  testWidgets('a panel hides as much of the page as what is on it asks for, also while that goes away', (t) async {
+    late StateSetter turn;
+    var opacity = 0.95;
+    await t.pumpWidget(beside(floats: true, setter: (s) => turn = s, opacity: () => opacity));
+    turn(() {});
+    await t.pumpAndSettle();
+    expect(hides(t), (0.95, 0.95));
+    turn(() => opacity = 0.9); // closed, and the reader has nothing more to say about it
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 60));
+    expect(hides(t), (0.95, 0.95));
+    await t.pumpAndSettle();
+    turn(() {});
+    await t.pumpAndSettle();
+    expect(hides(t), (0.9, 0.9), reason: 'something else is on it now');
+
+    await t.pumpWidget(const SizedBox());
+    await t.pumpWidget(beside(floats: false, setter: (s) => turn = s, opacity: () => 0.95));
+    turn(() {});
+    await t.pumpAndSettle();
+    expect(hides(t), (1, 1), reason: 'not over the page but beside it');
   });
 
   group('a panel that can be moved', () {
@@ -689,7 +723,7 @@ void main() {
     turn(() {});
     await t.pump();
     expect(left(t), 800 - 366 + 14);
-    expect(t.widget<Glass>(find.byWidgetPredicate((w) => w is Glass && w.behind == Behind.ground)).surface.top.a, 1);
+    expect(hides(t), (1, 1));
     turn(() {});
     await t.pump();
     await t.pump();
@@ -741,7 +775,7 @@ void main() {
     addTearDown(motion.dispose);
     addTearDown(page.dispose);
     ToolChoice tool(String name, {bool on = false}) =>
-        (icon: Icons.edit, name: name, hint: '$name tool', on: on, onTap: () => used.add(name));
+        (icon: Icons.edit, name: name, hint: '$name tool', on: on, colour: null, onTap: () => used.add(name));
     await t.pumpWidget(
       app(
         motion: motion,
@@ -768,6 +802,100 @@ void main() {
     await t.tap(find.text('Pen'));
     await t.pumpAndSettle();
     expect(find.text('Read'), findsOneWidget);
+    expect(used, ['Read'], reason: 'that was no press on the tool');
+  });
+
+  testWidgets('the bar with the colours goes into the button of its tool, and out again', (t) async {
+    const button = Rect.fromLTWH(300, 540, 80, 38);
+    Widget card({bool? folded = false, int colour = 0xFF1565C0}) => app(
+      Align(
+        alignment: Alignment.bottomCenter,
+        child: OptionsCard(
+          BarOptions(
+            colours: const [0xFFD32F2F, 0xFF1565C0],
+            colour: colour,
+            onColour: (_) {},
+            width: 2,
+            onWidth: (_) {},
+            folded: folded,
+          ),
+          button: () => button,
+        ),
+      ),
+    );
+    final bar = find.byType(Slider), frame = const Duration(milliseconds: 16);
+    Rect at() => t.getRect(find.byType(Glass));
+    double shown() => t.widget<Glass>(find.byType(Glass)).opacity!;
+    await t.pumpWidget(card());
+    final open = at();
+    expect(bar.hitTestable(), findsOneWidget);
+
+    await t.pumpWidget(card(folded: true));
+    await t.pump(frame);
+    await t.pump(const Duration(milliseconds: 90));
+    expect(at().width, inExclusiveRange(open.width * 0.3, open.width * 0.95), reason: 'on its way');
+    expect((at().center.dx - button.center.dx).abs(), lessThan((open.center.dx - button.center.dx).abs()));
+    expect(bar.hitTestable(), findsNothing, reason: 'it is no longer in the way of the pen');
+    // Turned round half-way, it goes on from there.
+    final half = at().width;
+    await t.pumpWidget(card());
+    await t.pump(frame);
+    expect(at().width, closeTo(half, open.width * 0.15));
+    await t.pumpAndSettle();
+    expect(at(), open);
+    expect(bar.hitTestable(), findsOneWidget);
+
+    await t.pumpWidget(card(folded: true));
+    await t.pump(frame);
+    await t.pump(const Duration(milliseconds: 260));
+    expect(shown(), 0, reason: 'gone by then');
+    await t.pumpAndSettle();
+    expect(shown(), 0);
+    // The bar of a mark that is selected is there at once, and so it goes.
+    await t.pumpWidget(card(folded: null));
+    expect((at(), shown()), (open, 1));
+    await t.pumpWidget(card(folded: true));
+    expect(shown(), 0);
+
+    less.value = true;
+    await t.pumpWidget(card());
+    await t.pump();
+    expect((at(), shown()), (open, 1), reason: 'without a movement');
+    await t.pumpWidget(card(folded: true));
+    await t.pump();
+    expect(shown(), 0);
+  });
+
+  testWidgets('a tool shows the colour in use while its bar is put away, as the theme has it', (t) async {
+    final motion = PageMotion(), page = ValueNotifier<int?>(1);
+    addTearDown(motion.dispose);
+    addTearDown(page.dispose);
+    for (final (theme, colour) in [
+      for (final theme in AppTheme.all)
+        for (final colour in ReaderController.inkColours) (theme, colour),
+    ]) {
+      await t.pumpWidget(const SizedBox());
+      await t.pumpWidget(
+        MaterialApp(
+          theme: theme.look.theme,
+          home: Scaffold(
+            body: GlassToolBar(
+              tools: [(icon: Icons.edit, name: 'Pen', hint: 'Pen', on: true, colour: colour, onTap: () {})],
+              motion: motion,
+              page: page,
+              pages: () => 1,
+            ),
+          ),
+        ),
+      );
+      final dot = find.byWidgetPredicate(
+        (w) => w is Container && w.decoration is BoxDecoration && (w.decoration! as BoxDecoration).border != null,
+      );
+      final look = t.widget<Container>(dot).decoration! as BoxDecoration;
+      expect(look.color, Color(theme.look.page.shown(colour)), reason: theme.name);
+      // Around it is what is around the button, which may have the same colour.
+      expect(contrast(look.color!, look.border!.top.color), greaterThan(2.9), reason: '${theme.name}, $colour');
+    }
   });
 
   test('both pieces of the tool bar have their full size at the end of the way', () {

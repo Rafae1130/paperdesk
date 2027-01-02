@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -14,6 +16,7 @@ import 'folder_tree.dart';
 import 'glass/glass.dart';
 import 'glass/glass_menu.dart';
 import 'glass/library_parts.dart';
+import 'glass/list_bar.dart';
 import 'glass/paper_route.dart';
 import 'glass/side_panel.dart';
 import 'glass/springy.dart';
@@ -124,6 +127,18 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Widget? _last;
+  bool _hidden = false;
+
+  /// Runs for a moment once the library is back. The second of two quick taps on "Back" comes to the search field, which is in the same
+  /// place, and on a tablet the keyboard would open.
+  Timer? _justBack;
+
+  @override
+  void dispose() {
+    _justBack?.cancel();
+    super.dispose();
+  }
+
   final _scaffold = GlobalKey<ScaffoldState>(), _askButton = GlobalKey();
 
   @override
@@ -132,6 +147,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
     builder: (context, _) {
       // Hidden behind a paper it need not follow every stroke. It is built anew when it comes back.
       final hidden = !TickerMode.valuesOf(context).enabled;
+      if (_hidden && !hidden) {
+        _justBack?.cancel();
+        _justBack = Timer(const Duration(milliseconds: 400), () => setState(() {}));
+      }
+      _hidden = hidden;
       return hidden && _last != null ? _last! : _last = _screen(context);
     },
   );
@@ -149,14 +169,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
     return GlassScaffold(
       scaffold: _scaffold,
       appBar: GlassTopBar(
-        title: TextField(
-          cursorOpacityAnimates: cursorFades,
-          decoration: const InputDecoration(
-            hintText: 'Search titles, tags and folders',
-            prefixIcon: Icon(Icons.search),
-            border: InputBorder.none,
+        title: IgnorePointer(
+          ignoring: _justBack?.isActive ?? false,
+          child: TextField(
+            cursorOpacityAnimates: cursorFades,
+            decoration: const InputDecoration(
+              hintText: 'Search titles, tags and folders',
+              prefixIcon: Icon(Icons.search),
+              border: InputBorder.none,
+            ),
+            onChanged: (t) => setState(() => _query = t),
           ),
-          onChanged: (t) => setState(() => _query = t),
         ),
         actions: [
           if (wide)
@@ -263,11 +286,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
                                   : 'Nothing here',
                             ),
                           )
-                        : ListView.builder(
-                            padding: const EdgeInsets.only(bottom: 96),
-                            itemCount: inside.length + shown.length,
-                            itemBuilder: (context, i) => PaperCard(
-                              child: i < inside.length ? _folderRow(inside[i]) : _row(shown[i - inside.length]),
+                        : ListBar(
+                            child: ListView.builder(
+                              padding: const EdgeInsets.only(bottom: 96),
+                              itemCount: inside.length + shown.length,
+                              itemBuilder: (context, i) => PaperCard(
+                                child: i < inside.length ? _folderRow(inside[i]) : _row(shown[i - inside.length]),
+                              ),
                             ),
                           ),
                   ),

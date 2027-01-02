@@ -26,7 +26,6 @@
         document.documentElement.style.background = colour;
         document.querySelector('meta[name=theme-color]').content = colour;
         document.querySelector('meta[name=color-scheme]').content = kind === 'dark' ? 'dark' : 'light';
-        addEventListener('DOMContentLoaded', () => { document.body.style.background = colour; });
       }
     } catch (e) { /* the usual colour */ }
   </script>
@@ -35,9 +34,16 @@
     /* Fingers and the pen belong to the app: no page bounce, text selection or magnifier from the browser. */
     html, body { overscroll-behavior: none; touch-action: none; -webkit-user-select: none; user-select: none;
       -webkit-touch-callout: none; }
+    /* Nothing to be seen: it is cut out to the shape of its text, and has none. As an app from the Home Screen an iPad may put a blur of its
+       own under its status bar, unless something stands at the top edge of the page with a colour and more than 10 pixels high. So this
+       stays there always. */
+    #top-edge { position: fixed; top: 0; left: 0; right: 0; height: 12px; z-index: 2147483647; pointer-events: none;
+      background-color: inherit; -webkit-background-clip: text; background-clip: text; }
   </style>
 </head>
 <body>
+  <div id="top-edge" aria-hidden="true"></div>
+  <script>document.body.style.background = document.documentElement.style.background; // the top edge takes it from here</script>
   <script>
     // Keeps the app itself on the device, so that it starts without a connection (see sw.js).
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');

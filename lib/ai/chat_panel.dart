@@ -9,10 +9,13 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../core/store.dart';
 import '../ui/glass/glass_look.dart';
+import '../ui/glass/list_bar.dart';
 import '../ui/glass/springy.dart';
 import '../ui/field_rim.dart';
+import '../ui/list_glide.dart';
 import '../ui/mark_text.dart' show editText;
 import '../ui/message.dart';
+import '../ui/seen_column.dart';
 import 'ai.dart';
 import 'answer_view.dart';
 import 'chat.dart';
@@ -402,7 +405,7 @@ class _ChatPanelState extends State<ChatPanel> {
             final about = _folder == null ? 0.0 : math.min(_why ? 240.0 : 62.0, space.maxHeight * 0.35);
             final room = (space.maxHeight - 58 - about - 64).clamp(0.0, 560.0);
             if (last case (final now, final shown) when now == room && _folder == null) return shown;
-            final shown = _whole(room, about);
+            final shown = QuickTouch(child: _whole(room, about));
             last = (room, shown);
             return shown;
           },
@@ -817,30 +820,32 @@ class _ChatPanelState extends State<ChatPanel> {
     var said = false;
     return NotificationListener(
       onNotification: _scrolled,
-      child: SingleChildScrollView(
-        controller: _scroll,
-        padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            for (final t in chat.turns.where((t) => !t.silent)) ...[
-              if (!said && base != null && t.question?.base != null && t.question!.base != base)
-                () {
-                  said = true;
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Text(
-                      'The PDF has changed since this was asked. Pages may have moved; passages are looked up in the PDF as it is now.',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                  );
-                }(),
-              RepaintBoundary(
-                key: _turnKeys[t.question?.id ?? t.answers.first.id] ??= GlobalKey(),
-                child: _turn(chat, t, last: t == chat.turns.last),
-              ),
+      child: ListBar(
+        child: SingleChildScrollView(
+          controller: _scroll,
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
+          child: SeenColumn(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final t in chat.turns.where((t) => !t.silent)) ...[
+                if (!said && base != null && t.question?.base != null && t.question!.base != base)
+                  () {
+                    said = true;
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        'The PDF has changed since this was asked. Pages may have moved; passages are looked up in the PDF as it is now.',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    );
+                  }(),
+                RepaintBoundary(
+                  key: _turnKeys[t.question?.id ?? t.answers.first.id] ??= GlobalKey(),
+                  child: _turn(chat, t, last: t == chat.turns.last),
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );

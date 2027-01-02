@@ -1,23 +1,101 @@
 import 'package:material_ui/material_ui.dart' hide Ink;
 
 import 'glass/glass.dart';
+import 'glass/spring.dart';
 import 'glass/springy.dart';
 import 'glass/tool_bar.dart';
 import 'pages_control.dart';
 
 /// The options over the pages in an installed app. The web version has them as a part of the page: `web/options_bar.dart`.
-class OptionsCard extends StatelessWidget {
-  const OptionsCard(this.options, {super.key});
+class OptionsCard extends StatefulWidget {
+  const OptionsCard(this.options, {super.key, required this.button});
   final BarOptions options;
+
+  /// Where the button of the tool in use is on the screen, if it can be seen.
+  final Rect? Function() button;
+
+  @override
+  State<OptionsCard> createState() => _OptionsCardState();
+}
+
+class _OptionsCardState extends State<OptionsCard> with SingleTickerProviderStateMixin {
+  /// On its way into that button, or out of it.
+  late final _at = AnimationController.unbounded(vsync: this, value: _goal);
+  double get _goal => _folded ? 1 : 0;
+  bool get _folded => widget.options.folded ?? false;
+
+  /// The middle of the button, from the corner of this card.
+  Offset _into = Offset.zero;
+
+  @override
+  void didUpdateWidget(OptionsCard old) {
+    super.didUpdateWidget(old);
+    final was = old.options.folded, now = widget.options.folded;
+    // Only a press on the tool moves it: the bar of a mark is there at once.
+    if (was == null || now == null) {
+      _at.value = _goal;
+    } else if (was != now) {
+      // The button may be another one now, and that is known after this frame.
+      WidgetsBinding.instance.addPostFrameCallback((_) => _go());
+    }
+  }
+
+  void _go() {
+    if (!mounted) return;
+    if (GlassScope.lessOf(context)) {
+      _at.value = _goal;
+      return;
+    }
+    if (!_at.isAnimating) {
+      final me = context.findRenderObject()! as RenderBox, to = widget.button()?.center;
+      _into = to == null ? me.size.bottomCenter(Offset.zero) : me.globalToLocal(to);
+    }
+    _at.springTo(_goal, GlassSprings.menu);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (GlassScope.lessOf(context)) _at.value = _goal;
+  }
+
+  @override
+  void dispose() {
+    _at.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final o = options;
-    return Glass(
-      margin: EdgeInsets.fromLTRB(16, 16, 16, o.atTop ? 16 : GlassToolBar.edge + GlassToolBar.height + 10),
-      surface: GlassLook.of(context).bar,
-      radius: 26,
-      behind: Behind.pages,
+    final o = widget.options;
+    return AnimatedBuilder(
+      animation: _at,
+      builder: (context, content) {
+        final now = foldedBar(_at.value);
+        return Visibility(
+          visible: now.opacity > 0.01,
+          // So that the way back can be measured.
+          maintainState: true,
+          maintainAnimation: true,
+          maintainSize: true,
+          child: IgnorePointer(
+            ignoring: _folded,
+            child: Transform.scale(
+              scale: now.scale,
+              alignment: Alignment.topLeft,
+              origin: _into,
+              child: Glass(
+                margin: EdgeInsets.fromLTRB(16, 16, 16, o.atTop ? 16 : GlassToolBar.edge + GlassToolBar.height + 10),
+                surface: GlassLook.of(context).bar,
+                radius: 26,
+                behind: Behind.pages,
+                opacity: now.opacity,
+                child: content!,
+              ),
+            ),
+          ),
+        );
+      },
       child: SizedBox(
         height: 50,
         child: Row(

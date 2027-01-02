@@ -29,6 +29,17 @@ abstract final class Timings {
     _tasks.add((from: from, to: to, what: what));
   }
 
+  /// How long the last messages to another device took there and back, and who wants to know of a new one.
+  static final trips = <double>[];
+  static void Function()? onTrip;
+
+  static void trip(double ms) {
+    if (!on) return;
+    if (trips.length >= 50) trips.removeAt(0);
+    trips.add(ms);
+    onTrip?.call();
+  }
+
   /// What took the most time between two moments, or null if nothing did that is known here.
   static ({String what, double ms})? during(double from, double to) {
     final sums = <String, double>{};

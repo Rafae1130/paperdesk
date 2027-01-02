@@ -3,7 +3,7 @@ import 'dart:ui' show Offset;
 
 import '../../core/annotation.dart';
 import '../../core/ink_path.dart';
-import '../../core/store.dart';
+import '../../live/drawn_now.dart';
 import '../reader_controller.dart';
 import '../stroke.dart';
 import 'marks_view.dart';
@@ -59,6 +59,15 @@ class Drawing {
     return (n.$1, n.$2 + Offset(n.$2.dx.sign, n.$2.dy.sign) * half);
   }
 
+  /// The same for its points, as they would be kept if the pen were lifted now.
+  Place? _place(Stroke k) {
+    if (_goal(k) case (final s, final by)?) {
+      final at = stack.onSheet(s, by), size = stack.scale * s.page.width / s.place.width, map = s.marks.map;
+      return (page: s.number, at: at, onPage: (p) => map.toPage(at + Offset(p.x, p.y) * size));
+    }
+    return null;
+  }
+
   Tool get tool => _stroke?.tool ?? reader.tool;
 
   /// A stroke is there whose tool is no longer the chosen one.
@@ -106,24 +115,31 @@ class Drawing {
 
   void _showInk(Stroke k) {
     final goal = _goal(k);
-    if (goal == null) return stack.ink.clear();
-    stack.ink.draw(
-      steady(k.line),
-      colour: stack.colours.shown(k.colour),
-      width: k.width,
-      scale: stack.scale,
-      by: goal.$2,
-      within: stack.onScreen(goal.$1),
-    );
+    if (goal == null) {
+      stack.ink.clear();
+    } else {
+      stack.ink.draw(
+        steady(k.line),
+        colour: stack.colours.shown(k.colour),
+        width: k.width,
+        scale: stack.scale,
+        by: goal.$2,
+        within: stack.onScreen(goal.$1),
+      );
+    }
+    reader.telling.line(k.id, k.line, () => _place(k), colour: k.colour, width: k.width);
   }
 
   void _erase(Stroke k, Offset at) {
     final on = stack.pageAt(at);
     if (on == null) return;
     final (s, o) = on;
-    for (final a in k.erase(reader.onPage(s.number), s.marks.map.toPage(o), 8 / stack.scale)) {
+    final now = k.erase(reader.onPage(s.number), s.marks.map.toPage(o), 8 / stack.scale);
+    if (now.isEmpty) return;
+    for (final a in now) {
       s.marks.hide(a.id, true);
     }
+    reader.telling.erase(k.id, k.erased.keys);
   }
 
   void _showMarked() {
@@ -131,6 +147,7 @@ class Drawing {
     if (k == null || s == null) return;
     final a = k.marked(s.marks.map, stack.onSheet(s, k.from), stack.onSheet(s, k.at));
     s.marks.showNow(a, framed: k.tool == Tool.askFigure ? a : null, scale: stack.scale, rim: 0);
+    if (k.tool == Tool.highlight) reader.telling.highlight(k.id, () => a);
   }
 
   /// The pen has been lifted.
@@ -139,16 +156,15 @@ class Drawing {
     if (k == null) return;
     switch (k.tool) {
       case Tool.pen:
-        if (_goal(k) case (final s, final by)?) {
-          final map = s.marks.map;
-          final line = steady([
-            for (final p in k.line) map.toPage(stack.onSheet(s, Offset(p.x, p.y) * stack.scale + by)),
-          ]);
-          final a = k.ink(line, page: s.number, id: Store.newId());
+        if ((_goal(k), _place(k)) case ((final s, _)?, final on?)) {
+          final a = k.ink(steady([...k.line.map(on.onPage)]), page: on.page);
           // On the page at once; saved when the screen has shown it, so that the next stroke does not wait for that.
           s.marks.ahead(a);
+          reader.telling.end();
           _unsaved.add(a);
           afterPicture(save);
+        } else {
+          reader.telling.off(k.id);
         }
         stack.ink.clear();
       case Tool.eraser:
@@ -157,6 +173,7 @@ class Drawing {
           stack.sheets[a.page]?.marks.hide(a.id, false); // it may have to stay
         }
         reader.erase(k.erased.values);
+        if (k.erased.isNotEmpty) reader.telling.off(k.id);
       case Tool.highlight || Tool.askWords || Tool.askFigure:
         if (sheet != null) _keepMarked(k, sheet).ignore();
       default:
@@ -174,11 +191,12 @@ class Drawing {
     // As it was when the pen was lifted; the text may take a moment to come.
     final from = stack.onSheet(s, k.from), to = stack.onSheet(s, k.at);
     if (k.isTap) {
-      // Not meant.
+      reader.telling.off(k.id); // not meant
     } else if (k.tool.asks) {
       await reader.askAlong(s.page, s.marks.map, from, to, tool: k.tool);
     } else {
-      await reader.highlightAlong(s.page, s.marks.map, from, to, colour: k.colour);
+      reader.telling.end();
+      await reader.highlightAlong(s.page, s.marks.map, from, to, colour: k.colour, id: k.id);
     }
     if (_sheet != s) s.marks.clearNow(); // unless the next one is there already
   }
@@ -194,6 +212,7 @@ class Drawing {
 
   /// Forgets the stroke.
   void drop() {
+    if (_stroke case final k?) reader.telling.off(k.id);
     stack.ink.clear();
     _sheet?.marks.clearNow();
     for (final a in _stroke?.erased.values ?? const <Annotation>[]) {

@@ -69,9 +69,10 @@ class PageStack {
       ..append(scroller)
       ..append(ink.element);
     frame
-      ..style.cssText =
-          'width: 100%; height: 100%; overflow: auto; touch-action: pan-x pan-y; overscroll-behavior: contain'
-      ..append(root);
+      ..style.cssText = 'position: relative; width: 100%; height: 100%; overflow: auto; touch-action: pan-x pan-y; overscroll-behavior: contain'
+      ..append(root)
+      ..append(_cover);
+    _cover.style.cssText = 'position: absolute; inset: 0; z-index: 4; touch-action: none; display: none';
     pictures = Pictures(this);
     scroller.addEventListener(
       'scroll',
@@ -93,6 +94,18 @@ class PageStack {
   /// up to the next area that can scroll: so at the beginning of each swipe it asked the program whether it may move the pages, and
   /// waited for the answer. This frame never scrolls, but counts as such an area, and allows it once and for all.
   final frame = web.HTMLDivElement();
+
+  /// In front of the pages while the app shows something over them, such as a menu: then touches are for the app. If the pages themselves
+  /// were told to take none, the browser would look at each of their words again, which took Safari half a second after some reading.
+  final _cover = web.HTMLDivElement();
+  bool _covered = false;
+  bool get covered => _covered;
+  set covered(bool on) {
+    if (on == _covered) return;
+    _covered = on;
+    _cover.style.display = on ? 'block' : 'none';
+  }
+
   final root = web.HTMLDivElement(), scroller = web.HTMLDivElement(), content = web.HTMLDivElement();
   final ink = LiveInk();
   late final Pictures pictures;
@@ -111,19 +124,24 @@ class PageStack {
   PageColours get colours => _colours;
   PageColours _colours = PageColours.natural;
 
-  /// Draws the pages near the screen and their marks anew if these are other ones.
+  /// If these are other ones, what is on the screen changes at once, as far as it was drawn with [Pictures.ahead], and the rest is drawn anew.
   set colours(PageColours c) {
     if (c == _colours) return;
+    final now = ready
+        ? window
+        : Rect.zero; // asked first, before anything changes: then the browser need not work out the page for it
     _colours = c;
+    pictures.turn(c, now);
     for (final s in sheets.values) {
       s.element.style.background = cssColour(c.paper);
-      s.pictures.drop();
-      s.marks.colours = c;
-      s.marksDone = false;
+      if (s.place.overlaps(now)) {
+        s.marks.recolour(c);
+      } else {
+        s.marks.colours = c;
+        s.marksDone = false;
+      }
     }
-    if (!ready || _closed) return;
-    pictures.go();
-    _work();
+    if (ready) soon(look);
   }
 
   /// Looked at only once a dark theme needs it.
@@ -220,16 +238,21 @@ class PageStack {
       ..view = size
       ..dpr = d;
     ink.size(size.width, size.height, d);
-    // A bar that takes room beside the pages would shift them. A tablet lays its own one over them.
-    if (scroller.offsetWidth > scroller.clientWidth) scroller.style.setProperty('scrollbar-width', 'none');
     _lay(fitted ? _places.fit : scale.clamp(_places.least, PagePlaces.mostScale));
     if (first) {
       goTo(_begin ?? 1);
     } else {
       scroller.scrollTop = keep * scale + _places.room().dy;
     }
+    onLaid?.call();
     look();
   }
+
+  /// Told when the pages have another size, or the screen has.
+  void Function()? onLaid;
+
+  /// How high all of the pages are, on the screen.
+  double get height => _places.area.height;
 
   double get beside => _places.beside;
   Timer? _closing;
@@ -322,6 +345,7 @@ class PageStack {
       ..scrollLeft = z.scroll.dx
       ..scrollTop = z.scroll.dy;
     onZoomed?.call();
+    onLaid?.call();
     look();
   }
 
@@ -396,9 +420,15 @@ class PageStack {
     if (!near) look();
   }
 
-  void scrollBy(double dx, double dy) {
+  void scrollBy(double dx, double dy, {bool glide = true}) {
     sentAt = Timings.now;
-    scroller.scrollBy(web.ScrollToOptions(left: dx, top: dy, behavior: 'smooth'));
+    scroller.scrollBy(web.ScrollToOptions(left: dx, top: dy, behavior: glide ? 'smooth' : 'auto'));
+  }
+
+  /// For the bar at the edge: at once, and as often as it is moved.
+  void slideTo(double to) {
+    sentAt = Timings.now;
+    scroller.scrollTop = to;
   }
 
   /// When the app itself last asked the browser to scroll.
@@ -500,8 +530,12 @@ class PageStack {
       return;
     }
     if (!wordsWanted || moving) return;
+    _putAway(near.skip(7));
     for (final s in near.take(3)) {
-      if (s.words != null) continue;
+      if (s.words case final w?) {
+        if (w.text != null && w.element.parentNode == null) s.element.append(w.element);
+        continue;
+      }
       _working = true;
       final words = s.words = WordsView(PageMap.points(s.page))..scale = s.place.width / s.page.width;
       reader
@@ -515,6 +549,27 @@ class PageStack {
             }, 30);
           });
       return;
+    }
+  }
+
+  /// Takes the words of pages further away out of the web page: several thousand elements make every change of a style slow. Not while some
+  /// are selected, as the selection would lose them.
+  void _putAway(Iterable<Sheet> far) {
+    if (far.every((s) => s.words?.element.parentNode == null)) return;
+    if (!(web.window.getSelection()?.isCollapsed ?? true)) return;
+    for (final s in far) {
+      s.words?.element.remove();
+    }
+  }
+
+  /// What is being drawn on the user's other devices.
+  void showComing([Sheet? only]) {
+    final coming = reader.coming;
+    for (final s in only == null ? sheets.values : [only]) {
+      final now = coming.onPage(s.number);
+      // The mark that it became would be missing for a moment where the marks are not all drawn yet.
+      if (!s.marksDone && s.marks.losesComing(now)) s.marksDone = s.marks.show(reader.onPage(s.number));
+      s.marks.showComing(now, coming.gone);
     }
   }
 

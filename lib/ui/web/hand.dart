@@ -50,7 +50,7 @@ class Hand {
     quiet('contextmenu', () => marking);
     quiet('selectstart', () => marking || _drag.on);
     quiet('gesturestart', () => true); // Safari's own zoom
-    stack.scroller.addEventListener('wheel', _wheel.toJS, web.AddEventListenerOptions(passive: false));
+    hearWheel(stack.scroller);
     web.document.addEventListener('visibilitychange', _saveNow);
     stack.onScrolled = _scrolled;
     toolChanged();
@@ -206,11 +206,21 @@ class Hand {
     _pinch.begin(_fingers.values);
   }
 
+  /// Also for what lies over the pages at their edge, where the browser would not scroll them.
+  void hearWheel(web.HTMLElement e) =>
+      e.addEventListener('wheel', _wheel.toJS, web.AddEventListenerOptions(passive: false));
+
   void _wheel(web.WheelEvent e) {
     e.stopPropagation();
     onTouched();
     _scrollsSince = times.now;
-    if (!e.ctrlKey) return;
+    if (!e.ctrlKey) {
+      if (!stack.scroller.contains(e.target as web.Node?)) {
+        // A notch of a wheel glides, and a touch pad moves the pages with the fingers.
+        stack.scrollBy(e.deltaX, e.deltaY, glide: e.deltaY.abs() >= 50);
+      }
+      return;
+    }
     e.preventDefault();
     stack.zoomBy(math.exp(-e.deltaY / (e.deltaY.abs() >= 50 ? 400 : 100)), _on(e.exactX, e.exactY));
   }

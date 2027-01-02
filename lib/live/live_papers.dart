@@ -6,6 +6,7 @@
 library;
 
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -21,6 +22,9 @@ import 'wire.dart';
 enum LiveState { connected, connecting, away }
 
 typedef LiveDevice = ({String id, String name, LiveState state});
+
+/// [what] a device says of a mark that is being drawn there on an open paper; null once there is no line to it any more.
+typedef DrawnNews = ({String device, String? docId, Map<String, Object?>? what});
 
 /// What one device says to another in its note: an offer, or the answer to the offer with the same [call].
 typedef _Word = ({String session, String call, String? offer, String? answer});
@@ -58,8 +62,19 @@ class _Peer {
   final Wire wire;
   String? offer, answer;
   bool accepted = false, open = false, failed = false;
+
+  /// It is open, but nothing comes from the other device at the moment.
+  bool quiet = false;
   Timer? patience;
   Completer<void>? pong;
+
+  /// When the pings were sent that have no answer yet. Each gets one, in the same order.
+  final asked = Queue<double>();
+  int pings = 0;
+
+  /// Once this ping is answered, everything that was sent is there.
+  int last = 0;
+  Timer? next;
   final parts = StringBuffer();
 
   /// The papers of which it has told what marks it has, and whether it is being given the others.
@@ -80,7 +95,10 @@ class LivePapers extends ChangeNotifier {
     for (final e in _store.kvWith(_prefix).entries) {
       if (_read(e.value) case final n?) _notes[n.device] = n;
     }
-    _sub = _store.changes.listen(_changed);
+    _sub = _store.changes.listen((docId) {
+      _named.remove(docId);
+      _changed(docId);
+    });
   }
 
   final Store _store;
@@ -119,10 +137,10 @@ class LivePapers extends ChangeNotifier {
       if (_age(n) < const Duration(days: 30)) (id: n.device, name: n.name, state: _stateOf(n.device)),
   ]..sort((a, b) => a.state != b.state ? a.state.index - b.state.index : a.name.compareTo(b.name));
 
-  int get connected => _peers.values.where((p) => p.open).length;
+  int get connected => _peers.values.where((p) => p.open && !p.quiet).length;
 
   LiveState _stateOf(String device) => switch (_peers[device]) {
-    _Peer(open: true) => LiveState.connected,
+    _Peer(open: true, quiet: false) => LiveState.connected,
     _Peer(failed: false) => LiveState.connecting,
     _ => LiveState.away,
   };
@@ -164,7 +182,7 @@ class LivePapers extends ChangeNotifier {
     if (_session == null) return;
     final open = _peers.entries.where((e) => e.value.open).toList();
     if (open.isEmpty) return _notes.isEmpty ? null : _begin();
-    await Future.wait([for (final e in open) _check(e.key, e.value)]);
+    await Future.wait([for (final e in open) _check(e.key, e.value, patience: _afterSleep)]);
   }
 
   /// Another device's note, or this one's own, as it is in the cloud now.
@@ -182,6 +200,7 @@ class LivePapers extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _sub.cancel();
+    _drawn.close();
     _later?.cancel();
     _retry?.cancel();
     for (final t in _carrying.values) {
@@ -189,6 +208,7 @@ class LivePapers extends ChangeNotifier {
     }
     for (final p in _peers.values) {
       p.patience?.cancel();
+      p.next?.cancel();
       p.wire.close();
     }
     super.dispose();
@@ -202,6 +222,9 @@ class LivePapers extends ChangeNotifier {
   /// How old the note of a device may be that is answered although no paper is open here.
   static const _justNow = Duration(minutes: 10);
   static const _patience = Duration(seconds: 90);
+
+  /// What was written while this device slept is sent again every three seconds, and an answer comes only after it.
+  static const _afterSleep = Duration(milliseconds: 3200);
 
   static _Note? _read(String text) {
     try {
@@ -264,9 +287,14 @@ class LivePapers extends ChangeNotifier {
         return false;
       }
       if (p != null && p.open) {
-        // It began anew, perhaps because of a third device. The line between the two may be as good as ever.
-        p.session = note.session;
-        if (await _answers(p) || _peers[device] != p) return false;
+        // It began anew, perhaps because of a third device. The line between the two may be as good as ever, and belongs to the new session
+        // then. Otherwise that is the one to call.
+        final there = !p.quiet && await _answers(p);
+        if (_peers[device] != p) return false;
+        if (there) {
+          p.session = note.session;
+          return false;
+        }
       }
       p = _start(device, note.session, Store.newId());
       try {
@@ -278,7 +306,9 @@ class LivePapers extends ChangeNotifier {
     } else {
       if (word?.offer == null) {
         // It began anew and does not know a line any more that looks open here?
-        if (p != null && p.open && p.session != note.session) unawaited(_check(device, p, now: note.session));
+        if (p != null && p.open && p.session != note.session) {
+          p.quiet ? _anew(device, p) : unawaited(_check(device, p, now: note.session));
+        }
         return _passedOver;
       }
       if (word!.call == p?.call) return false;
@@ -307,7 +337,13 @@ class LivePapers extends ChangeNotifier {
         }
         _tell();
       }
-      ..onText = ((t) => _take(p, t))
+      ..onText = ((t) => _take(device, p, t))
+      ..onQuiet = ((quiet) {
+        if (p.quiet == quiet) return;
+        p.quiet = quiet;
+        newcomers++;
+        _tell();
+      })
       ..onClosed = (() => p.open ? _lost(device, p) : _fail(device, p));
     p.patience = Timer(_patience, () => _fail(device, p));
     _tell();
@@ -316,7 +352,9 @@ class LivePapers extends ChangeNotifier {
 
   void _drop(String device, _Peer p) {
     p.patience?.cancel();
+    p.next?.cancel();
     p.wire.close();
+    if (p.open && !_disposed) _drawn.add((device: device, docId: null, what: null));
     p.open = false;
     if (p.pong case final c? when !c.isCompleted) c.complete();
     if (_peers[device] == p) _peers.remove(device);
@@ -336,17 +374,23 @@ class LivePapers extends ChangeNotifier {
   void _lost(String device, _Peer p) {
     if (_peers[device] != p) return;
     _over.add(p.session);
+    _anew(device, p);
+  }
+
+  void _anew(String device, _Peer p) {
+    if (_peers[device] != p) return;
     _drop(device, p);
     _begin();
   }
 
-  Future<bool> _answers(_Peer p) async {
+  Future<bool> _answers(_Peer p, [Duration patience = const Duration(milliseconds: 1500)]) async {
     final pong = p.pong ??= Completer<void>();
-    _say(p, {'t': 'ping'});
+    p.last = p.pings + 1;
+    _ping(p);
     // It comes after all that is on its way already.
     for (var before = -1; !pong.isCompleted && before != p.wire.moved;) {
       before = p.wire.moved;
-      await pong.future.timeout(const Duration(milliseconds: 1500), onTimeout: () {});
+      await pong.future.timeout(patience, onTimeout: () {});
     }
     final there = pong.isCompleted && p.open;
     if (p.pong == pong) p.pong = null;
@@ -354,8 +398,14 @@ class LivePapers extends ChangeNotifier {
   }
 
   /// Whether the line is as good as it looks. The other device's session may be another one [now].
-  Future<void> _check(String device, _Peer p, {String? now}) async {
-    if (!await _answers(p)) return _lost(device, p);
+  Future<void> _check(
+    String device,
+    _Peer p, {
+    String? now,
+    Duration patience = const Duration(milliseconds: 1500),
+  }) async {
+    // If not, this device may have slept, and the other one still waits under the same session.
+    if (!await _answers(p, patience)) return _anew(device, p);
     if (now != null) p.session = now;
   }
 
@@ -437,7 +487,11 @@ class LivePapers extends ChangeNotifier {
   static const _part = 12000;
 
   void _say(_Peer p, Map<String, Object?> message) {
-    final text = jsonEncode(message);
+    _sayText(p, jsonEncode(message));
+    _follow(p, 10);
+  }
+
+  void _sayText(_Peer p, String text) {
     for (var from = 0, to = 0; to < text.length; from = to) {
       to = math.min(from + _part, text.length);
       // An emoji is two units long, and half of one would arrive as something else.
@@ -446,7 +500,27 @@ class LivePapers extends ChangeNotifier {
     }
   }
 
-  void _take(_Peer p, String text) {
+  void _ping(_Peer p) {
+    p.pings++;
+    p.asked.add(Timings.now);
+    _sayText(p, '{"t":"ping"}');
+  }
+
+  /// A lost message is sent again at once if others arrive after it, but only after 400 ms or more if it was the last one. So pings follow
+  /// it after [wait] ms until one of them is answered, for about two seconds. Every further message does the same as a ping, and only puts
+  /// them off.
+  void _follow(_Peer p, int wait) {
+    p.last = p.pings + 1;
+    p.next?.cancel();
+    void ask(int ms, int n) => p.next = Timer(Duration(milliseconds: ms), () {
+      if (p.pings - p.asked.length >= p.last || p.asked.length >= 100 || p.quiet || !p.open) return;
+      _ping(p);
+      ask(n < 2 ? 10 : 20, n + 1);
+    });
+    ask(wait, 0);
+  }
+
+  void _take(String device, _Peer p, String text) {
     p.parts.write(text.substring(1));
     if (text.startsWith('+')) return;
     final whole = '${p.parts}';
@@ -455,10 +529,17 @@ class LivePapers extends ChangeNotifier {
       final m = (jsonDecode(whole) as Map).cast<String, Object?>();
       switch (m['t']) {
         case 'ping':
-          _say(p, {'t': 'pong'});
+          _sayText(p, '{"t":"pong"}');
         case 'pong':
-          if (p.pong case final c? when !c.isCompleted) c.complete();
+          if (p.asked.isEmpty) return;
+          final sent = p.asked.removeFirst(), answered = p.pings - p.asked.length;
+          if (p.pong case final c?) {
+            if (answered >= p.last && !c.isCompleted) c.complete();
+          } else if (answered == p.last) {
+            Timings.trip(Timings.now - sent);
+          }
         case 'have':
+          newcomers++;
           p.wants[m['paper']! as String] = (m['marks']! as Map).cast();
           if (!p.given) _giveWanted(p).ignore();
         case 'marks':
@@ -471,6 +552,10 @@ class LivePapers extends ChangeNotifier {
           );
           _carrying[d.id]?.cancel();
           _carrying[d.id] = Timer(carryAfter, () => _store.sendCarried(d.id));
+        case 'ink':
+          for (final docId in _papers) {
+            if (_nameOf(docId) == m['paper']) _drawn.add((device: device, docId: docId, what: m));
+          }
       }
     } catch (e) {
       debugPrint('Not understood over the line: $e');
@@ -480,6 +565,34 @@ class LivePapers extends ChangeNotifier {
   final _carrying = <String, Timer>{};
   final _sent = <String, int>{};
 
+  /// What the cloud, and so every device, calls the papers. Kept, because what is being drawn asks for it again and again.
+  final _named = <String, String?>{};
+  String? _nameOf(String docId) => _named[docId] ??= _store.doc(docId)?.remoteId;
+
+  // Marks that are still being drawn (drawn_now.dart). Nothing of them is kept here.
+
+  final _drawn = StreamController<DrawnNews>.broadcast(sync: true);
+
+  /// Of the papers that are open here.
+  Stream<DrawnNews> get drawn => _drawn.stream;
+
+  /// Goes up when a device may have missed the beginning of what is being drawn here.
+  int newcomers = 0;
+
+  /// Tells the others about a mark that is being drawn here. What was written to the paper before that goes first.
+  void draw(String docId, Map<String, Object?> what) {
+    _changed(docId);
+    final paper = _nameOf(docId);
+    if (paper == null) return;
+    final text = jsonEncode({'t': 'ink', 'paper': paper, ...what});
+    for (final p in _peers.values) {
+      if (!p.open || p.quiet) continue;
+      _sayText(p, text);
+      // While the pen moves, the next of these comes earlier than that.
+      _follow(p, 40);
+    }
+  }
+
   /// Something was written to the paper [docId]. What the user did here goes to the others; what came from one of them does not.
   void _changed(String docId) {
     final now = _store.revision(docId), before = _sent[docId] ?? 0;
@@ -487,7 +600,7 @@ class LivePapers extends ChangeNotifier {
     _sent[docId] = now;
     final open = _peers.values.where((p) => p.open).toList();
     if (open.isEmpty) return;
-    final paper = _store.doc(docId)?.remoteId;
+    final paper = _nameOf(docId);
     if (paper == null) return;
     final mine = [
       for (final id in _store.writtenSince(docId, before))

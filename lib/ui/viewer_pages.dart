@@ -11,6 +11,7 @@ import '../ai/ai.dart' show chatOn;
 import 'broken_paper.dart';
 import 'glass/glass_look.dart';
 import 'glass/glass_scope.dart';
+import 'page_bar.dart';
 import 'page_colours.dart';
 import 'page_layer.dart';
 import 'page_map.dart';
@@ -28,6 +29,7 @@ class ViewerPages extends StatefulWidget {
     required this.reader,
     required this.search,
     required this.control,
+    required this.motion,
     required this.firstPage,
     required this.onPage,
     required this.download,
@@ -39,6 +41,7 @@ class ViewerPages extends StatefulWidget {
   final ReaderController reader;
   final ViewerSearch search;
   final PagesControl control;
+  final PageMotion motion;
   final int firstPage;
 
   /// Without a number: still the one before.
@@ -76,6 +79,12 @@ class ArrivingPaper extends StatelessWidget {
 class _ViewerPagesState extends State<ViewerPages> with SingleTickerProviderStateMixin {
   ReaderController get _reader => widget.reader;
   PdfViewerController get _viewer => widget.viewer;
+
+  late final _page = ValueNotifier(widget.firstPage);
+  void _turned(int? page) {
+    if (page != null) _page.value = page;
+    widget.onPage(page);
+  }
 
   /// The page is on the screen, no longer just a blank sheet.
   bool _drawn = false;
@@ -154,6 +163,7 @@ class _ViewerPagesState extends State<ViewerPages> with SingleTickerProviderStat
   void dispose() {
     _passageOver?.cancel();
     _room.dispose();
+    _page.dispose();
     _viewer.visibleRenderState.removeListener(_whenDrawn);
     super.dispose();
   }
@@ -281,6 +291,9 @@ class _ViewerPagesState extends State<ViewerPages> with SingleTickerProviderStat
           ),
         ),
       ),
+      Positioned.fill(
+        child: PageBar(viewer: _viewer, motion: widget.motion, page: _page, beside: _beside),
+      ),
       // On top, so that it hears of a touch before the pages do; it lets everything through.
       Positioned.fill(
         child: Listener(
@@ -394,9 +407,9 @@ class _ViewerPagesState extends State<ViewerPages> with SingleTickerProviderStat
       pagePaintCallbacks: [_turnPage, widget.search.paint, _paintPassage],
       errorBannerBuilder: (_, error, _, _) => BrokenPaper(error),
       // It tells the first page before it knows how many there are; that one is told when it does.
-      onPageChanged: (n) => _viewer.isReady ? widget.onPage(n) : null,
+      onPageChanged: (n) => _viewer.isReady ? _turned(n) : null,
       onViewerReady: (_, viewer) {
-        if (viewer.pageNumber case final n?) widget.onPage(n);
+        if (viewer.pageNumber case final n?) _turned(n);
         _askDarkening().ignore();
       },
       customizeContextMenuItems: (params, items) {

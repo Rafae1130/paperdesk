@@ -131,6 +131,10 @@ class ThemeChoice extends InheritedNotifier<ValueNotifier<String>> {
   const ThemeChoice({super.key, required ValueNotifier<String> value, required super.child}) : super(notifier: value);
 }
 
+/// Set by the web version while the pages of a paper show. [draw] has what can be seen of them drawn in other colours, out of sight, and ends
+/// when they can change; null if they will not. [learn] finds out what is needed for a dark theme.
+({void Function() learn, Future<void> Function(PageColours? c) draw})? pagesAhead;
+
 /// A little of a theme's page, with a letter on it.
 class ThemeSample extends StatelessWidget {
   const ThemeSample(this.theme, {super.key, this.chosen = false, this.size = 28});
@@ -168,6 +172,7 @@ Future<void> chooseTheme(BuildContext context, {Behind behind = Behind.app}) asy
   final choice = context.getInheritedWidgetOfExactType<ThemeChoice>()?.notifier;
   final box = context.findRenderObject()! as RenderBox;
   final overlay = Navigator.of(context).overlay!.context.findRenderObject();
+  pagesAhead?.learn();
   final id = await showGlassMenu<String>(
     context,
     from: box.localToGlobal(Offset.zero, ancestor: overlay) & box.size,
@@ -176,17 +181,23 @@ Future<void> chooseTheme(BuildContext context, {Behind behind = Behind.app}) asy
       for (final t in AppTheme.all)
         PopupMenuItem(
           value: t.id,
-          child: Row(
-            children: [
-              ThemeSample(t, chosen: t.id == choice?.value),
-              const SizedBox(width: 14),
-              Expanded(child: Text(t.name)),
-              if (t.id == choice?.value) const Icon(Icons.check, size: 20),
-            ],
+          // The pages begin while the finger is still on it.
+          child: Listener(
+            onPointerDown: (_) => pagesAhead?.draw(t.page),
+            child: Row(
+              children: [
+                ThemeSample(t, chosen: t.id == choice?.value),
+                const SizedBox(width: 14),
+                Expanded(child: Text(t.name)),
+                if (t.id == choice?.value) const Icon(Icons.check, size: 20),
+              ],
+            ),
           ),
         ),
     ],
   );
+  // All changes together: the app waits for the pages.
+  await pagesAhead?.draw(id == null ? null : AppTheme.of(id).page);
   if (id != null) choice?.value = id;
 }
 

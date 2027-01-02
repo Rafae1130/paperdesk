@@ -25,6 +25,8 @@ class WordsView {
               'font: 100px $_font; line-height: 1; -webkit-user-select: text; user-select: text; '
               '-webkit-touch-callout: default; -webkit-text-size-adjust: none; cursor: default } '
               '.paper-marking .paper-words { display: none } '
+              // While the chat is moved or made larger over them (PageGlide).
+              '.paper-resting .paper-words { content-visibility: hidden } '
               '.paper-words span { position: absolute; white-space: pre; transform-origin: 0 0; cursor: text } '
               '.paper-words ::selection { background: rgba(30, 110, 230, 0.3); color: transparent }',
       );

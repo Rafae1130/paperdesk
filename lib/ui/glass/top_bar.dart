@@ -20,8 +20,9 @@ class GlassTopBar extends StatelessWidget implements PreferredSizeWidget {
 
   @override
   Widget build(BuildContext context) {
-    final look = GlassLook.of(context), route = ModalRoute.of(context), scaffold = Scaffold.maybeOf(context);
-    final back = route?.impliesAppBarDismissal ?? false, drawer = scaffold?.hasDrawer ?? false;
+    final look = GlassLook.of(context), scaffold = Scaffold.maybeOf(context);
+    // Only asked for this: whoever asks for the route as a whole is built anew whenever a menu opens or closes.
+    final back = !(ModalRoute.isFirstOf(context) ?? true), drawer = scaffold?.hasDrawer ?? false;
     final start = back
         ? const BackButton()
         : drawer

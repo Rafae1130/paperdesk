@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:js_interop';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/rendering.dart'
     show BoxHitTestResult, PipelineOwner, PlatformViewHitTestBehavior, RenderProxyBox;
 import 'package:flutter/widgets.dart';
@@ -71,12 +71,14 @@ class PageGlide implements PanelGlide {
     return 'translate(${x.toStringAsFixed(2)}px, ${by.dy.toStringAsFixed(2)}px)';
   }
 
+  /// A finger has the left corner: what is on it keeps to the right edge, and is laid out from there. To the left it would otherwise be drawn
+  /// over the edge of the screen, and that part would be missing.
+  bool _fromRight = false;
+
   /// From where the app has what is on it to where a finger has carried that.
   Offset get _carried {
-    final now = _now, by = now.topLeft - _place.topLeft;
-    // Made larger to the left, what is on it stays at the right.
-    final stays = (now.right - _place.right).abs() < 0.5;
-    return stays ? by.translate(now.width - (_inside.value?.width ?? _place.width), 0) : by;
+    final now = _now;
+    return Offset(_fromRight ? now.right - _place.right : now.left - _place.left, now.top - _place.top);
   }
 
   void _stop() {
@@ -98,24 +100,59 @@ class PageGlide implements PanelGlide {
       ..width = now == null ? '' : '${now.width - _margin.horizontal}px'
       ..height = now == null ? '' : '${now.height - _margin.vertical}px';
     if (_owner != this) return;
-    final to = _shift(at, canvas: true);
-    // Changing the property makes the browser go through all that is in the app, every word of the pages too. That is too much for each step
-    // of a finger.
-    if (now != null) {
-      _direct = _canvases;
-    } else {
-      _pane?.style.setProperty('--panel-at', to);
-    }
-    for (final e in _direct) {
-      (e as web.HTMLElement).style
-        ..transform = now == null ? '' : to
-        ..maxHeight = now == null ? '' : '${now.height}px';
-    }
-    if (now == null) _direct = const [];
+    _cutTo();
   }
 
-  /// The canvases that have been moved without that property.
-  List<web.Element> _direct = const [];
+  /// Where the app has last drawn what is on it, on the screen, and where the page with the panel begins there.
+  Rect _drawnAt = Rect.zero;
+  Offset _page = Offset.zero;
+
+  /// The canvases that have a place of their own while a finger has the panel, and what they were cut to last. The next panel takes it away
+  /// from them if this one is closed then.
+  static List<web.HTMLElement> _own = const [];
+  static Map<String, String> _cutAt = const {};
+
+  /// Shows what is on the panel where the panel is now, and nothing beside it.
+  ///
+  /// The numbers are not put where all of the app could inherit them: the browser would go through every word of the pages for that, and
+  /// that took longer than all the rest together.
+  void _cutTo() {
+    final held = _held?.value, to = _shift(_at, canvas: true);
+    final box = held == null ? _drawnAt : _margin.deflateRect(held).shift(_page - _carried).intersect(_drawnAt);
+    String px(double v) => held == null ? '${v}px' : '${v.toStringAsFixed(2)}px';
+    final cut = {
+      '--panel-left': px(box.left),
+      '--panel-top': px(box.top),
+      '--panel-width': px(box.width),
+      '--panel-height': px(box.height),
+    };
+    if (held != null) {
+      final now = [for (final e in _canvases) e as web.HTMLElement];
+      // Safari draws a canvas anew for each of these numbers, even if it is the same as before. To move it, its place is enough.
+      final known = listEquals(now, _own);
+      for (final e in now) {
+        for (final MapEntry(:key, :value) in cut.entries) {
+          if (!known || _cutAt[key] != value) e.style.setProperty(key, value);
+        }
+        e.style.transform = to;
+      }
+      _own = now;
+      _cutAt = cut;
+      return;
+    }
+    // For the canvases that are only made later, too.
+    if (_rule case final rule?) {
+      cut.forEach((name, value) => rule.setProperty(name, value));
+      rule.setProperty('--panel-at', to);
+    }
+    for (final e in _own) {
+      for (final name in cut.keys) {
+        e.style.removeProperty(name);
+      }
+      e.style.transform = '';
+    }
+    _own = const [];
+  }
 
   @override
   void place(double at) {
@@ -134,26 +171,47 @@ class PageGlide implements PanelGlide {
     if (now == null) {
       _later?.cancel();
       _inside.value = null;
+      _wordsRest(false);
       return; // the app lays it out there, and then it is put back: see [build]
     }
+    _wordsRest(true);
     if (_whole && _alone) _mark(true);
+    if (_inside.value == null) _fromRight = (now.right - _place.right).abs() < 0.5;
     _put(_at);
-    if (now.size != (_inside.value ?? _place.size)) _layOut();
+    if (_other(now.size)) _layOut();
   }
 
-  /// Now and then, for at most a third of the time.
+  /// Only moved, the size differs by what gets lost in adding, and nothing has to be laid out for that.
+  bool _other(Size size) {
+    final was = _inside.value ?? _place.size;
+    return (size.width - was.width).abs() > 0.1 || (size.height - was.height).abs() > 0.1;
+  }
+
+  /// As often as the device can, for at most half of the time: the panel itself follows the finger in every picture.
   void _layOut() {
     if (_later?.isActive ?? false) return;
-    _later = Timer(Duration(milliseconds: (_cost * 2).clamp(30, 500).round()), () {
+    _later = Timer(Duration(milliseconds: _cost.clamp(0, 500).round()), () {
       final size = _held?.value?.size;
-      if (size == null || size == (_inside.value ?? _place.size)) return;
-      final began = web.window.performance.now();
+      if (size == null || !_other(size)) return;
+      var began = 0.0;
+      // Without the time until the picture begins.
+      WidgetsBinding.instance.scheduleFrameCallback((_) => began = web.window.performance.now());
       _inside.value = size;
-      WidgetsBinding.instance.endOfFrame.then((_) {
-        _put(_at);
-        _cost = web.window.performance.now() - began;
-      });
+      WidgetsBinding.instance.endOfFrame.then((_) => _cost = web.window.performance.now() - began);
     });
+  }
+
+  bool _resting = false;
+
+  /// The pages' words, which are only there to be selected, are thousands of elements, and the browser goes through them for every step.
+  /// Meanwhile it need not.
+  void _wordsRest(bool on) {
+    if (on == _resting) return;
+    _resting = on;
+    final pages = web.document.querySelectorAll('.paper-pages');
+    for (var i = 0; i < pages.length; i++) {
+      (pages.item(i)! as web.Element).classList.toggle('paper-resting', on);
+    }
   }
 
   @override
@@ -249,7 +307,7 @@ class PageGlide implements PanelGlide {
           child: ValueListenableBuilder(
             valueListenable: _inside,
             builder: (context, size, child) => OverflowBox(
-              alignment: Alignment.topLeft,
+              alignment: _fromRight ? Alignment.topRight : Alignment.topLeft,
               minWidth: size?.width,
               maxWidth: size?.width,
               minHeight: size?.height,
@@ -270,6 +328,9 @@ class PageGlide implements PanelGlide {
     );
     return _WhereCarried(this, child: panel);
   }
+
+  /// The panel as the app has it.
+  RenderBox? _panel;
 
   /// What is on it. Laid out larger than its place while a finger makes it larger.
   RenderBox? _seen;
@@ -316,6 +377,9 @@ class PageGlide implements PanelGlide {
   static const _above = 'flt-canvas-container ~ flt-canvas-container', _attribute = 'data-panel';
   static bool _styled = false;
 
+  /// What holds for the canvases above the pages.
+  static web.CSSStyleDeclaration? _rule;
+
   List<web.Element> get _canvases {
     final found = _pane?.shadowRoot?.querySelectorAll(_above);
     return [for (var i = 0; i < (found?.length ?? 0); i++) found!.item(i)! as web.Element];
@@ -342,13 +406,15 @@ class PageGlide implements PanelGlide {
     _leaving?.cancel();
     if (!_styled) {
       _styled = true;
+      final style = web.HTMLStyleElement();
       pane.shadowRoot?.append(
-        web.HTMLStyleElement()
+        style
           ..textContent =
               ':host([$_attribute]) $_above { position: absolute; left: var(--panel-left); top: var(--panel-top); width: var(--panel-width); '
               'height: var(--panel-height); overflow: hidden; transform-origin: 0 0; transform: var(--panel-at) } '
               ':host([$_attribute]) $_above canvas { left: calc(-1 * var(--panel-left)) !important; top: calc(-1 * var(--panel-top)) !important }',
       );
+      _rule = (style.sheet?.cssRules.item(0) as web.CSSStyleRule?)?.style as web.CSSStyleDeclaration?;
     }
     if (!_alone) {
       _mark(false);
@@ -361,12 +427,9 @@ class PageGlide implements PanelGlide {
 
   /// Where the app has just drawn it, on the screen.
   void _drawn(Rect at) {
-    if (_owner != this) return;
-    _pane?.style
-      ?..setProperty('--panel-left', '${at.left}px')
-      ..setProperty('--panel-top', '${at.top}px')
-      ..setProperty('--panel-width', '${at.width}px')
-      ..setProperty('--panel-height', '${at.height}px');
+    _drawnAt = at;
+    if (_panel case final panel?) _page = panel.localToGlobal(Offset.zero) - _place.topLeft;
+    if (_owner == this) _cutTo();
   }
 
   @override
@@ -385,6 +448,7 @@ class PageGlide implements PanelGlide {
   void dispose() {
     _held?.removeListener(_moved);
     _later?.cancel();
+    _wordsRest(false);
     _stop();
     gone();
   }
@@ -404,13 +468,25 @@ class _RenderWhereCarried extends RenderProxyBox {
   final PageGlide glide;
 
   @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    glide._panel = this;
+  }
+
+  @override
+  void detach() {
+    if (glide._panel == this) glide._panel = null;
+    super.detach();
+  }
+
+  @override
   bool hitTest(BoxHitTestResult result, {required Offset position}) {
     final held = glide._held?.value, seen = glide._seen;
     if (held == null || seen == null) return super.hitTest(result, position: position);
     final now = held.shift(-glide._place.topLeft);
     if (!now.contains(position)) return false;
     final hit = result.addWithPaintOffset(
-      offset: glide._carried,
+      offset: glide._carried + seen.localToGlobal(Offset.zero, ancestor: this),
       position: position,
       hitTest: (result, at) => seen.hitTest(result, position: at),
     );

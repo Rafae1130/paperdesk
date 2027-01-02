@@ -74,20 +74,27 @@ class SheetPictures {
   /// From before the last zoom, shown until the new ones are there.
   final _old = <_Picture>[];
 
+  /// [_old] are in the colours of another theme: new ones come below them, and show when they cover what is on the screen.
+  bool _wrong = false;
+
+  /// In the colours that the pages will have next, and not shown yet; -1 is the small one.
+  final _next = <int, _Picture>{};
+
   /// Parts that could not be drawn; -1 is the small picture.
   final _failed = <int>{};
   final _running = <int>{};
 
   bool get blank => _small == null && _sharp.isEmpty && _old.isEmpty;
-  int get bytes => [?_small, ..._sharp.values, ..._old].fold(0, (n, p) => n + p.bytes);
+  int get bytes => [?_small, ..._sharp.values, ..._old, ..._next.values].fold(0, (n, p) => n + p.bytes);
 
   void drop() {
-    for (final p in [?_small, ..._sharp.values, ..._old]) {
+    for (final p in [?_small, ..._sharp.values]) {
       p.drop();
     }
     _small = null;
     _sharp.clear();
-    _old.clear();
+    _dropOld();
+    _dropNext();
   }
 
   void _dropOld() {
@@ -95,6 +102,35 @@ class SheetPictures {
       p.drop();
     }
     _old.clear();
+    _wrong = false;
+  }
+
+  void _dropNext() {
+    for (final p in _next.values) {
+      p.drop();
+    }
+    _next.clear();
+  }
+
+  /// The pages have the next colours from now on. What is not drawn in them yet stays as it is if it is [seen], until it is.
+  void turn({required Rect? seen, required double dpr}) {
+    final was = [?_small, ..._sharp.values], next = {..._next};
+    final ready = seen == null || _grid != null && _nextIn(seen);
+    _small = null;
+    _sharp.clear();
+    _next.clear();
+    if (ready) {
+      _dropOld();
+    } else {
+      was.forEach(_stretch);
+      _old.addAll(was);
+      _wrong = _old.isNotEmpty;
+    }
+    next.forEach((part, p) => _put(part, p, dpr));
+    if (!ready) return;
+    for (final p in was) {
+      p.drop();
+    }
   }
 
   void _setGrid(_Grid g) {
@@ -111,6 +147,7 @@ class SheetPictures {
     }
     _sharp.clear();
     _failed.clear();
+    _dropNext();
   }
 
   static const _smallWidth = 640;
@@ -145,6 +182,25 @@ class SheetPictures {
       ? _small != null || _failed.contains(-1)
       : _partsIn(area).every((i) => _sharp.containsKey(i) || _failed.contains(i));
 
+  /// What is still to be drawn of [area] in the next colours.
+  int? _missing(Rect area) =>
+      (_smallIsSharp ? const [-1] : _partsIn(area)).where((i) => !_next.containsKey(i) && _open(i)).firstOrNull;
+
+  bool _nextIn(Rect area) =>
+      (_smallIsSharp ? const [-1] : _partsIn(area)).every((i) => _next.containsKey(i) || _failed.contains(i));
+
+  /// Shows a picture in the place of the one that was there.
+  void _put(int part, _Picture p, double dpr) {
+    if (part < 0) {
+      _putSmall(p);
+      _small?.drop();
+      _small = p;
+    } else {
+      _putSharp(p, _grid!.part(part), dpr);
+      _sharp[part] = p;
+    }
+  }
+
   /// Makes a picture grow with the page.
   void _stretch(_Picture p) => p.canvas.style.cssText =
       'position: absolute; left: ${p.part.left * 100}%; top: ${p.part.top * 100}%; '
@@ -159,7 +215,13 @@ class SheetPictures {
   void _putSharp(_Picture p, ({int x, int y, int w, int h}) at, double dpr) {
     p.canvas.style.cssText =
         'position: absolute; left: ${at.x / dpr}px; top: ${at.y / dpr}px; width: ${at.w / dpr}px; height: ${at.h / dpr}px';
-    element.append(p.canvas);
+    if (!_wrong) {
+      element.append(p.canvas);
+    } else if (_small case final s?) {
+      s.canvas.after(p.canvas);
+    } else {
+      element.prepend(p.canvas);
+    }
   }
 }
 
@@ -196,18 +258,77 @@ class Pictures {
       if (next == null) break;
       _draw(next.$1, next.$2).ignore();
     }
+    if (_soon != null && _seen.every((s) => s.pictures._nextIn(stack.window))) _tell();
     if (!_drawnOnce && stack.sheets.isNotEmpty) {
-      final now = stack.window;
-      final seen = stack.sheets.values.where((s) => s.place.overlaps(now));
-      if (seen.every((s) => !s.pictures.blank || s.pictures._failed.contains(-1))) {
+      if (_seen.every((s) => !s.pictures.blank || s.pictures._failed.contains(-1))) {
         _drawnOnce = true;
         stack.onDrawn();
       }
     }
   }
 
+  Iterable<Sheet> get _seen {
+    final now = stack.window;
+    return stack.sheets.values.where((s) => s.place.overlaps(now));
+  }
+
+  /// The colours that the pages will have next.
+  PageColours? _soon;
+  Completer<void>? _waits;
+  Timer? _longest;
+
+  /// Draws what is on the screen in other colours, while it still shows as it is, so that the change itself takes no time. Ends when that
+  /// is done, or after a while: a page can take long. Null: they will not come.
+  Future<void> ahead(PageColours? c) {
+    if (c != null && c == _soon) return _waits!.future;
+    _forget();
+    if (c == null || c == stack.colours || !stack.ready || stack.closed) return Future.value();
+    _soon = c;
+    _waits = Completer();
+    _longest = Timer(const Duration(milliseconds: 600), _tell);
+    go();
+    return _waits!.future;
+  }
+
+  /// Looks at how the pages on the screen get dark: for the first dark theme that would take as long as drawing them.
+  void learn() {
+    for (final s in _seen) {
+      stack.darkening(s.page).ignore();
+    }
+  }
+
+  void _tell() {
+    _longest?.cancel();
+    if (!(_waits?.isCompleted ?? true)) _waits!.complete();
+  }
+
+  void _forget() {
+    if (_soon == null) return;
+    _tell();
+    _soon = null;
+    for (final s in stack.sheets.values) {
+      s.pictures._dropNext();
+    }
+  }
+
+  /// The pages have the colours [c] from now on; [now] is what is on the screen.
+  void turn(PageColours c, Rect now) {
+    if (c != _soon) _forget();
+    for (final s in stack.sheets.values) {
+      s.pictures.turn(seen: s.place.overlaps(now) ? now : null, dpr: stack.dpr);
+    }
+    _soon = null;
+    _tell();
+  }
+
   (Sheet, int)? _next() {
     final near = stack.byDistance(), now = stack.window;
+    if (_soon != null) {
+      for (final s in _seen) {
+        if (s.pictures._missing(now) case final part?) return (s, part);
+      }
+      return null;
+    }
     for (final s in near) {
       if (s.pictures.blank && s.pictures._needsSmall && s.place.overlaps(now)) return (s, -1);
     }
@@ -236,7 +357,7 @@ class Pictures {
       final w = small ? math.min(SheetPictures._smallWidth, g.width) : g.width;
       final h = small ? math.max(1, (g.height * w / g.width).round()) : g.height;
       final p = small ? (x: 0, y: 0, w: w, h: h) : g.part(part);
-      final colours = stack.colours, darkening = colours.dark ? await stack.darkening(s.page) : Darkening.none;
+      final colours = _soon ?? stack.colours, darkening = colours.dark ? await stack.darkening(s.page) : Darkening.none;
       Future<PdfImage?> render() => s.page.render(
         x: p.x,
         y: p.y,
@@ -260,17 +381,15 @@ class Pictures {
       try {
         // Meanwhile the page may have gone, or have another size.
         if (stack.sheets[s.number] != s || (!small && own._grid != g)) return;
-        if (stack.colours != colours) return; // drawn for another theme
+        final ahead = colours != stack.colours;
+        if (ahead && colours != _soon) return; // drawn for another theme
         Timings.busy('putting up a picture', () {
           final picture = _Picture(_canvas(image, colours), small ? const Rect.fromLTWH(0, 0, 1, 1) : g.share(part));
-          if (small) {
-            own._putSmall(picture);
-            own._small?.drop();
-            own._small = picture;
-          } else {
-            own._putSharp(picture, p, stack.dpr);
-            own._sharp[part] = picture;
+          if (ahead) {
+            own._next[part] = picture;
+            return;
           }
+          own._put(part, picture, stack.dpr);
           if (own._old.isNotEmpty && own.sharpIn(stack.window)) own._dropOld();
         });
       } finally {

@@ -13,15 +13,18 @@ import 'package:pdfrx/pdfrx.dart';
 final paper = Platform.environment['PAPER'];
 
 /// One page, cropped away from the origin and stored turned by [rotate] degrees.
-String makePdf(String path, int rotate) {
+String makePdf(String path, int rotate, {int pages = 1}) {
   const content = 'BT /F 14 Tf 100 300 Td (Hello page) Tj ET';
+  final page =
+      '<</Type/Page/Parent 2 0 R/MediaBox[0 0 500 600]/CropBox[50 80 450 580]/Rotate $rotate'
+      '/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>';
   final objects = [
     '<</Type/Catalog/Pages 2 0 R>>',
-    '<</Type/Pages/Kids[3 0 R]/Count 1>>',
-    '<</Type/Page/Parent 2 0 R/MediaBox[0 0 500 600]/CropBox[50 80 450 580]/Rotate $rotate'
-        '/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>',
+    '<</Type/Pages/Kids[3 0 R${[for (var i = 1; i < pages; i++) ' ${5 + i} 0 R'].join()}]/Count $pages>>',
+    page,
     '<</Length ${content.length}>>stream\n$content\nendstream',
     '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>',
+    for (var i = 1; i < pages; i++) page,
   ];
   final out = StringBuffer('%PDF-1.4\n');
   final at = <int>[];

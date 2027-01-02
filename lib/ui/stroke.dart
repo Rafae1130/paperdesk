@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:ui' show Offset;
 
 import '../core/annotation.dart';
+import '../core/store.dart';
 import 'page_map.dart';
 import 'reader_controller.dart';
 
@@ -18,6 +19,9 @@ class Stroke {
         _ => r.inkColour,
       },
       width = r.penWidth;
+
+  /// The mark that it becomes is saved under this one. The user's other devices show it before that.
+  final String id = Store.newId();
 
   final Tool tool;
   final int colour;
@@ -40,8 +44,7 @@ class Stroke {
     return true;
   }
 
-  Ink ink(List<Pt> line, {required int page, String id = ''}) =>
-      Ink(id: id, page: page, color: colour, width: width, strokes: [line]);
+  Ink ink(List<Pt> line, {required int page}) => Ink(id: id, page: page, color: colour, width: width, strokes: [line]);
 
   /// What the highlighter, or a tool for a question, marks between two places; [map] shows the page. To be shown while it is drawn.
   Highlight? marked(PageMap map, Offset from, Offset to) {

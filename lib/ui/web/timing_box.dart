@@ -16,6 +16,7 @@ class TimingBox {
         'padding: 8px 10px; border-radius: 6px; background: rgba(0, 0, 0, 0.78); color: white; '
         'font: 13px/1.4 ui-monospace, Menlo, Consolas, monospace';
     if (Timings.on) _show();
+    Timings.onTrip = _showSoon;
   }
 
   final PageStack stack;
@@ -32,6 +33,7 @@ class TimingBox {
   void toggle() {
     Timings.on = !Timings.on;
     _scroll = _finger = _pen = '';
+    Timings.trips.clear();
     Timings.on ? _show() : element.remove();
   }
 
@@ -43,8 +45,15 @@ class TimingBox {
       _scroll.isEmpty ? 'Scroll with a finger, write with the pen.' : _scroll,
       _finger,
       _pen,
+      _line(),
     ].where((s) => s.isNotEmpty).join('\n');
     if (element.parentNode == null) stack.root.append(element);
+  }
+
+  static String _line() {
+    final t = [...Timings.trips]..sort();
+    if (t.isEmpty) return '';
+    return 'To the other device and back: ${_ms(t[t.length ~/ 2])}\n slowest of the last ${t.length}: ${_ms(t.last)}';
   }
 
   static String _ms(double v) => '${v.round()} ms';
@@ -147,12 +156,20 @@ class TimingBox {
       _pen =
           'Pen down to first ink: ${_ms(to - from)}\n'
           ' slowest of the last ${_inks.length}: ${_ms(_inks.reduce(math.max))}\n ${_busy(from, to)}';
-      // Not while writing: the box itself would take part.
-      _later?.cancel();
-      _later = Timer(const Duration(milliseconds: 400), _show);
+      _showSoon();
     });
   }
 
   Timer? _later;
-  void close() => _later?.cancel();
+
+  /// Not while writing: the box itself would take part.
+  void _showSoon() {
+    _later?.cancel();
+    _later = Timer(const Duration(milliseconds: 400), () => Timings.on ? _show() : null);
+  }
+
+  void close() {
+    _later?.cancel();
+    if (Timings.onTrip == _showSoon) Timings.onTrip = null;
+  }
 }

@@ -12,6 +12,7 @@ import '../../core/timings.dart';
 import '../glass/glass.dart';
 import '../glass/tool_bar.dart';
 import '../glass/paper_route.dart';
+import '../glass/themes.dart' show AppTheme, ThemeSample, pagesAhead;
 import '../glass/web/page_tools.dart';
 import '../mark_text.dart';
 import '../message.dart';
@@ -21,6 +22,7 @@ import '../paper_search.dart';
 import '../reader_controller.dart';
 import 'hand.dart';
 import 'options_bar.dart';
+import 'page_bar.dart';
 import 'page_message.dart';
 import 'page_stack.dart';
 import 'timing_box.dart';
@@ -72,6 +74,7 @@ class _WebPagesState extends State<WebPages> {
   final _bar = OptionsBar();
   final _message = PageMessage();
   late final _tools = PageTools(widget.motion);
+  late final PageBar _edge;
   late final JSExportedDartFunction _selection = ((web.Event _) => _selecting()).toJS;
   late final JSExportedDartFunction _copy = _copied.toJS;
 
@@ -82,7 +85,7 @@ class _WebPagesState extends State<WebPages> {
       pages: widget.paper.pages,
       reader: _reader,
       onPage: (n) {
-        _tools.page = '$n / ${widget.paper.pages.length}';
+        _tools.page = _edge.page = '$n / ${widget.paper.pages.length}';
         widget.onPage(n);
       },
       onDrawn: () => _stack.root.style.opacity = '1',
@@ -90,11 +93,13 @@ class _WebPagesState extends State<WebPages> {
     // Whatever happens, do not hide the pages for good.
     Timer(const Duration(seconds: 2), () => _stack.root.style.opacity = '1');
     _times = TimingBox(_stack);
+    _edge = PageBar(_stack, widget.motion)..page = '${widget.firstPage} / ${widget.paper.pages.length}';
     _hand = Hand(
       _stack,
       _reader,
       _times,
       onTouched: () {
+        _touched = Timings.now;
         widget.onTouched();
         if (!_keyboard.hasFocus) _keyboard.requestFocus();
       },
@@ -104,13 +109,16 @@ class _WebPagesState extends State<WebPages> {
     );
     _stack
       ..onSheetMade = (s) {
+        _stack.showComing(s);
         _showNow(s);
         _showHits(s);
         _hand.placeGrip(s);
       }
       ..onZoomed = () => _stack.sheets.values.forEach(_showNow);
 
+    _hand.hearWheel(_edge.element);
     _stack.root
+      ..append(_edge.element)
       ..append(_bar.element)
       ..append(_message.element);
     _tools
@@ -123,6 +131,8 @@ class _WebPagesState extends State<WebPages> {
     });
 
     _reader.addListener(_changed);
+    _reader.coming.addListener(_stack.showComing);
+    pagesAhead = _ahead;
     widget.search
       ..pages = widget.paper.pages
       ..show = _showFound
@@ -138,6 +148,7 @@ class _WebPagesState extends State<WebPages> {
       ..addEventListener('selectionchange', _selection)
       ..addEventListener('copy', _copy);
     WidgetsBinding.instance.addTimingsCallback(_drawn);
+    _prepare();
   }
 
   @override
@@ -149,18 +160,27 @@ class _WebPagesState extends State<WebPages> {
     _unselect();
     _passageOver?.cancel();
     _selectionRest?.cancel();
+    _idle?.cancel();
     widget.search.removeListener(_found);
     _reader.removeListener(_changed);
+    _reader.coming.removeListener(_stack.showComing);
     _hand.close();
     _times.close();
     _stack.close();
     _tools.close();
+    _bar.close();
+    _edge.close();
     widget.motion.moving.removeListener(_plain);
     web.document
       ..removeEventListener('pointerup', _penUp, true.toJS)
       ..removeEventListener('pointercancel', _penUp, true.toJS);
     _keyboard.dispose();
     sayOverPages = null;
+    // Should the iPad have left the page pushed up without a word, this puts it back (see _followPush).
+    void look() => web.window.visualViewport?.dispatchEvent(web.Event('scroll'));
+    look();
+    Timer(const Duration(milliseconds: 400), look);
+    if (pagesAhead == _ahead) pagesAhead = null;
     super.dispose();
   }
 
@@ -177,11 +197,17 @@ class _WebPagesState extends State<WebPages> {
     final motion = widget.motion, quiet = web.AddEventListenerOptions(passive: true);
     motion.moving.addListener(_plain);
     _stack
-      ..onZooming = motion.moved
+      ..onZooming = () {
+        motion.moved();
+        _edge.hide();
+      }
       ..scroller.addEventListener(
         'scroll',
         ((web.Event _) {
-          if (!_stack.zooming && !_stack.closed) motion.scrolled(_stack.top);
+          if (_stack.zooming || _stack.closed) return;
+          final top = _stack.top;
+          motion.scrolled(top);
+          _edge.scrolled(top);
         }).toJS,
         quiet,
       )
@@ -220,6 +246,37 @@ class _WebPagesState extends State<WebPages> {
       Timings.add('drawing the bar and buttons', at(ui.FramePhase.buildStart), at(ui.FramePhase.rasterFinish));
     }
   }
+
+  late final _ahead = (
+    learn: () {
+      if (_stack.ready) _stack.pictures.learn();
+    },
+    draw: _stack.pictures.ahead,
+  );
+
+  // Menus over the pages
+
+  /// What is still to be done before the first menu opens.
+  static final _first = [
+    for (final t in AppTheme.all) (BuildContext _) => t.look.theme,
+    (BuildContext context) {
+      final trial = OverlayEntry(builder: (_) => const _Unseen()), frames = WidgetsBinding.instance;
+      Overlay.of(context).insert(trial);
+      frames.endOfFrame.then((_) => frames.endOfFrame).then((_) => trial.remove());
+    },
+  ];
+  Timer? _idle;
+
+  /// What the app shows over the pages is drawn on a second canvas. To make that, with all letters and shapes, takes longer than anything
+  /// else when a menu opens for the first time. So it is made beforehand, in a moment when the user only reads; the app's engine keeps it.
+  void _prepare() => _idle = Timer.periodic(const Duration(milliseconds: 200), (t) {
+    if (_first.isEmpty) return t.cancel();
+    if (!_busy && Timings.now - _touched > 1000) _first.removeLast()(context);
+  });
+
+  double _touched = Timings.now;
+  bool get _busy =>
+      !_stack.ready || _penDown || widget.motion.moving.value || _stack.covered || !_stack.pictures.state().sharp;
 
   // Marks
 
@@ -371,11 +428,20 @@ class _WebPagesState extends State<WebPages> {
   void _turn(int by) => _stack.goTo(_stack.current + by, glide: true);
 
   bool _begun = false;
+  late final _view = HtmlElementView.fromTagName(
+    tagName: 'div',
+    onElementCreated: (element) {
+      (element as web.HTMLElement).append(_stack.frame);
+      if (_begun) return;
+      _begun = true;
+      _stack.begin(widget.firstPage);
+    },
+  );
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (ModalRoute.of(context) case final PaperRoute r) {
+    if (PaperRoute.of(context) case final r?) {
       r.fly = (to) {
         if (!_stack.ready) return false;
         _stack.fly(to);
@@ -386,10 +452,6 @@ class _WebPagesState extends State<WebPages> {
 
   @override
   Widget build(BuildContext context) {
-    // Under a dialog or a menu the pages take no touches; the app then hears of them and closes the menu.
-    _stack.frame.style.pointerEvents = (ModalRoute.isCurrentOf(context) ?? true) && !widget.control.covered
-        ? 'auto'
-        : 'none';
     final colours = Theme.of(context).colorScheme, room = MediaQuery.paddingOf(context);
     final look = GlassLook.of(context);
     _less = GlassScope.lessOf(context);
@@ -398,23 +460,57 @@ class _WebPagesState extends State<WebPages> {
     _stack.root.style
       ..setProperty('--beside', '${widget.control.beside}px')
       ..setProperty('--aside', _less ? 'none' : 'translate 320ms cubic-bezier(.2, .8, .2, 1)');
-    _bar.show(widget.options, colours, room, look);
-    _message.look(look, room);
     _tools.show(widget.tools, look, room, less: _less, beside: widget.control.beside);
+    _bar.show(widget.options, colours, room, look, button: _tools.inUse, less: _less);
+    _message.look(look, room);
+    _edge.look(look, room, beside: widget.control.beside);
     _plain();
     return Focus(
       focusNode: _keyboard,
       autofocus: true,
       onKeyEvent: _key,
-      child: HtmlElementView.fromTagName(
-        tagName: 'div',
-        onElementCreated: (element) {
-          (element as web.HTMLElement).append(_stack.frame);
-          if (_begun) return;
-          _begun = true;
-          _stack.begin(widget.firstPage);
+      // Only this is built anew for a menu, and not all of the above.
+      child: Builder(
+        builder: (context) {
+          // Under a dialog or a menu the pages take no touches; the app then hears of them and closes the menu.
+          _stack.covered = !(ModalRoute.isCurrentOf(context) ?? true) || widget.control.covered;
+          return _view;
         },
       ),
     );
   }
+}
+
+/// The letters and shapes of a menu, so faint that nobody sees them.
+class _Unseen extends StatelessWidget {
+  const _Unseen();
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: IgnorePointer(
+      child: ExcludeSemantics(
+        child: Opacity(
+          opacity: 0.004,
+          child: Glass(
+            surface: GlassLook.of(context).menu,
+            behind: Behind.drawn,
+            child: SizedBox(
+              width: 200,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final t in AppTheme.all)
+                    PopupMenuItem<void>(
+                      child: Row(
+                        children: [ThemeSample(t, chosen: true), Text(t.name), const Icon(Icons.check, size: 20)],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 }
